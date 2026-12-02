@@ -804,14 +804,50 @@
       ctx.stroke();
     }
 
+    // ---------------------------------------------------------------------
+    // P0 좌석 배치 튜닝값 — 에셋 스프라이트를 픽셀 단위로 실측해 맞춘 값 (배율 s=1 기준)
+    //  · 책상: 발자국(다리 4개) 중심이 타일 중심에 오도록 앵커.
+    //          0.727 = 발자국 중심 y / 스프라이트 높이 (스프라이트가 높이만큼 위로 그려지므로
+    //          높이를 바꿔도 발자국이 타일 중심에 고정되도록 높이에 비례시킨다)
+    //  · 의자: 좌판 높이가 책상 상판 바로 아래에 오도록 30 → 26px 로 낮추고,
+    //          책상 쪽으로 0.30타일 당겨 무릎이 책상에 닿게 한다
+    //  · 앉은 캐릭터: sit 스프라이트가 서기와 같은 96px로 정규화되어 있어서 같은 38px로 그리면
+    //          좌판 위에 떠 보인다 → 33px(서기의 0.87배)로 그려 좌판에 앉히고,
+    //          의자보다 조금 더 앞(0.36타일)에 두어 등받이가 등 뒤로 보이게 한다
+    // ---------------------------------------------------------------------
+    const FURN = {
+      deskH: 32,        // 책상 높이(px)
+      deskFoot: 0.727,  // 책상 스프라이트의 발자국 중심 y 비율
+      deskTop: 0.33,    // 책상 스프라이트의 상판 중심 y 비율
+      chairH: 26,       // 의자 높이(px)
+      chairFoot: 0.79,  // 의자 스프라이트의 발자국 중심 y 비율
+      seatPull: 0.30,   // 의자를 책상 쪽으로 당기는 거리(타일 단위)
+      sitH: 33,         // 앉은 캐릭터 높이(px)
+      sitForward: 0.36, // 앉은 캐릭터를 책상 쪽으로 옮기는 거리(타일 단위)
+      sitDrop: 5,       // 앉은 캐릭터 추가 하강(px)
+      compH: 18,        // 책상 위 모니터 높이(px)
+      noteH: 9,         // 책상 위 노트 높이(px)
+      plantH: 13        // 탁상 화분 높이(px)
+    };
+
+    // dir 방향으로 tiles 만큼 이동했을 때의 화면 오프셋(px)
+    function isoShift(dir, tiles, s) {
+      const d = DIR_DELTAS[(dir || 0) % 4];
+      return {
+        x: (d.dx - d.dy) * (TILE_W / 2) * tiles * s,
+        y: (d.dx + d.dy) * (TILE_H / 2) * tiles * s
+      };
+    }
+
     function drawDesk(cx, cy, s, rot, variant = 0) {
       const v = (variant || 0) % 3;
       const im = spritePack.desks[v] ? spritePack.desks[v][rot % 4] : null;
       if (im && im.complete && im.naturalWidth) {
         drawIsoDiamond(cx, cy + TILE_H * 0.08 * s, TILE_W * 0.85 * s, TILE_H * 0.85 * s, 'rgba(0,0,0,0.16)');
-        const dh = 35 * s;
+        const dh = FURN.deskH * s;
         const dw = dh * (im.naturalWidth / im.naturalHeight);
-        ctx.drawImage(im, cx - dw / 2, cy + TILE_H * 0.92 * s - dh, dw, dh);
+        // 발자국 중심을 타일 중심에 맞춘다 (스프라이트 높이와 무관하게 고정)
+        ctx.drawImage(im, cx - dw / 2, cy + TILE_H * 0.5 * s - dh * FURN.deskFoot, dw, dh);
         return;
       }
     }
@@ -820,10 +856,14 @@
       const v = (variant || 0) % 3;
       const im = spritePack.chairs[v] ? spritePack.chairs[v][rot % 4] : null;
       if (im && im.complete && im.naturalWidth) {
-        drawIsoDiamond(cx, cy + TILE_H * 0.25 * s, TILE_W * 0.45 * s, TILE_H * 0.45 * s, 'rgba(0,0,0,0.2)');
-        const dh = 30 * s;
+        // rot = 착석자가 바라보는 책상 방향 → 의자를 책상 쪽으로 당겨 무릎이 책상에 닿게 한다
+        const off = isoShift(rot, FURN.seatPull, s);
+        const bx = cx + off.x;
+        const by = cy + off.y;
+        drawIsoDiamond(bx, by + TILE_H * 0.25 * s, TILE_W * 0.45 * s, TILE_H * 0.45 * s, 'rgba(0,0,0,0.2)');
+        const dh = FURN.chairH * s;
         const dw = dh * (im.naturalWidth / im.naturalHeight);
-        ctx.drawImage(im, cx - dw / 2, cy + TILE_H * 0.65 * s - dh, dw, dh);
+        ctx.drawImage(im, bx - dw / 2, by + TILE_H * 0.5 * s - dh * FURN.chairFoot, dw, dh);
         return;
       }
     }
@@ -845,33 +885,40 @@
       ctx.fillRect(cx - 3 * s, leafY - 14 * s, 6 * s, 4 * s);
     }
 
+    // 책상 상판(상판 평면) 중심의 화면 좌표 — 소품 앵커를 타일 바닥이 아니라 상판에 건다
+    function deskTopCenter(cx, cy, s) {
+      const dh = FURN.deskH * s;
+      const top = cy + TILE_H * 0.5 * s - dh * FURN.deskFoot;
+      return { x: cx, y: top + dh * FURN.deskTop };
+    }
+
     function drawDeskComputer(cx, cy, s, rot) {
       const im = spritePack.props.comp[rot % 4];
       if (im && im.complete && im.naturalWidth) {
-        const maxW = 24 * s;
-        const maxH = 22 * s;
-        const scale = Math.min(maxW / im.naturalWidth, maxH / im.naturalHeight);
-        const dw = im.naturalWidth * scale;
-        const dh = im.naturalHeight * scale;
-        ctx.drawImage(im, cx - dw / 2, cy - 8 * s - dh * 0.72, dw, dh);
+        const dh = FURN.compH * s;
+        const dw = dh * (im.naturalWidth / im.naturalHeight);
+        const c = deskTopCenter(cx, cy, s);
+        ctx.drawImage(im, c.x - dw / 2, c.y + 2 * s - dh, dw, dh);
       }
     }
 
     function drawDeskNotebook(cx, cy, s, rot) {
       const im = spritePack.props.note[rot % 2];
       if (im && im.complete && im.naturalWidth) {
-        const dh = 15 * s;
+        const dh = FURN.noteH * s;
         const dw = dh * (im.naturalWidth / im.naturalHeight);
-        ctx.drawImage(im, cx - dw / 2, cy - 10 * s - dh * 0.5, dw, dh);
+        const c = deskTopCenter(cx, cy, s);
+        ctx.drawImage(im, c.x - dw / 2, c.y + 3 * s - dh, dw, dh);
       }
     }
 
     function drawDeskPlant(cx, cy, s) {
       const im = spritePack.props.plant[0];
       if (im && im.complete && im.naturalWidth) {
-        const dh = 18 * s;
+        const dh = FURN.plantH * s;
         const dw = dh * (im.naturalWidth / im.naturalHeight);
-        ctx.drawImage(im, cx - dw / 2, cy - 11 * s - dh * 0.7, dw, dh);
+        const c = deskTopCenter(cx, cy, s);
+        ctx.drawImage(im, c.x - dw / 2, c.y + 2 * s - dh, dw, dh);
       }
     }
 
@@ -909,20 +956,27 @@
       }
 
       if (sprite && sprite.complete && sprite.naturalWidth) {
+        const sitting = agent.state === 'sitting';
         const bounce = isWalkStep ? 1.6 * s : 0;
-        const sitOffset = agent.state === 'sitting' ? -3.0 * s : 0;
-        const yBase = py + TILE_H * 0.5 * s + sitOffset - bounce;
-        const drawH = 38 * s;
+        const drawH = (sitting ? FURN.sitH : 38) * s;
         const drawW = drawH * (sprite.naturalWidth / sprite.naturalHeight);
+        let bodyX = px;
+        let yBase = py + TILE_H * 0.5 * s - bounce;
+        if (sitting) {
+          // drawChair 의 seatPull 과 같은 방향으로 더 앞(책상 쪽)에 앉아 등받이가 뒤로 보이게
+          const off = isoShift(agent.dir, FURN.sitForward, s);
+          bodyX += off.x;
+          yBase += off.y + FURN.sitDrop * s;
+        }
 
-        if (agent.state !== 'sitting') {
+        if (!sitting) {
           ctx.fillStyle = 'rgba(0,0,0,0.22)';
           ctx.beginPath();
           ctx.ellipse(px, py + TILE_H * 0.5 * s, 9 * s, 4 * s, 0, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        ctx.drawImage(sprite, px - drawW / 2, yBase - drawH, drawW, drawH);
+        ctx.drawImage(sprite, bodyX - drawW / 2, yBase - drawH, drawW, drawH);
 
         if (s >= 0.55) {
           const label = agent.state === 'sitting' ? `${agent.aiType.label} · ${agent.task}` : agent.aiType.label;
@@ -931,7 +985,7 @@
           const padX = 5 * s;
           const boxW = textW + padX * 2;
           const boxH = 11 * s;
-          const bx = px - boxW / 2;
+          const bx = bodyX - boxW / 2;
           const by = yBase - drawH - 13 * s;
 
           ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
@@ -943,15 +997,17 @@
           ctx.fillStyle = '#f8fafc';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(label, px, by + boxH / 2 + 0.5);
+          ctx.fillText(label, bodyX, by + boxH / 2 + 0.5);
         }
         return;
       }
 
       // Fallback procedural chibi pixel character
       const bounce = agent.state === 'wander' ? Math.abs(Math.sin(agent.walkPhase)) * 2.5 * s : 0;
-      const sitOffset = agent.state === 'sitting' ? -4 * s : 0;
-      const yBase = py + sitOffset - bounce;
+      const fbSit = agent.state === 'sitting';
+      const fbShift = fbSit ? isoShift(agent.dir, FURN.sitForward, s) : { x: 0, y: 0 };
+      const fx = px + fbShift.x;
+      const yBase = py + fbShift.y + (fbSit ? (-4 + FURN.sitDrop) * s : 0) - bounce;
       const pal = agent.palette;
 
       // Shadow
@@ -965,30 +1021,30 @@
       const stepR = agent.state === 'wander' ? -Math.sin(agent.walkPhase) * 2 * s : 0;
       ctx.fillStyle = pal.pants;
       if (agent.state === 'sitting') {
-        ctx.fillRect(px - 4 * s, yBase - 4 * s, 3.5 * s, 4 * s);
-        ctx.fillRect(px + 0.5 * s, yBase - 4 * s, 3.5 * s, 4 * s);
+        ctx.fillRect(fx - 4 * s, yBase - 4 * s, 3.5 * s, 4 * s);
+        ctx.fillRect(fx + 0.5 * s, yBase - 4 * s, 3.5 * s, 4 * s);
       } else {
-        ctx.fillRect(px - 3.5 * s, yBase - 6 * s + stepL, 3 * s, 6 * s);
-        ctx.fillRect(px + 0.5 * s, yBase - 6 * s + stepR, 3 * s, 6 * s);
+        ctx.fillRect(fx - 3.5 * s, yBase - 6 * s + stepL, 3 * s, 6 * s);
+        ctx.fillRect(fx + 0.5 * s, yBase - 6 * s + stepR, 3 * s, 6 * s);
       }
 
       // Torso (1 head unit)
       ctx.fillStyle = pal.shirt;
-      ctx.fillRect(px - 4.5 * s, yBase - 13 * s, 9 * s, 7.5 * s);
+      ctx.fillRect(fx - 4.5 * s, yBase - 13 * s, 9 * s, 7.5 * s);
       // Outline
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = Math.max(1, 0.8 * s);
-      ctx.strokeRect(px - 4.5 * s, yBase - 13 * s, 9 * s, 7.5 * s);
+      ctx.strokeRect(fx - 4.5 * s, yBase - 13 * s, 9 * s, 7.5 * s);
 
       // Arms
       ctx.fillStyle = pal.shirt;
-      ctx.fillRect(px - 6.2 * s, yBase - 12.5 * s, 2 * s, 5.5 * s);
-      ctx.fillRect(px + 4.2 * s, yBase - 12.5 * s, 2 * s, 5.5 * s);
+      ctx.fillRect(fx - 6.2 * s, yBase - 12.5 * s, 2 * s, 5.5 * s);
+      ctx.fillRect(fx + 4.2 * s, yBase - 12.5 * s, 2 * s, 5.5 * s);
 
       // Head (2 head units tall — 4등신 chibi proportion!)
       const headW = 11 * s;
       const headH = 10.5 * s;
-      const headX = px - headW / 2;
+      const headX = fx - headW / 2;
       const headY = yBase - 23.5 * s;
 
       // Face
@@ -1006,13 +1062,13 @@
       if (agent.dir === 0 || agent.dir === 1) {
         const eyeShift = agent.dir === 0 ? 1 * s : -1 * s;
         ctx.fillStyle = '#0f172a';
-        ctx.fillRect(px - 2.8 * s + eyeShift, headY + 5 * s, 1.5 * s, 2.2 * s);
-        ctx.fillRect(px + 1.3 * s + eyeShift, headY + 5 * s, 1.5 * s, 2.2 * s);
+        ctx.fillRect(fx - 2.8 * s + eyeShift, headY + 5 * s, 1.5 * s, 2.2 * s);
+        ctx.fillRect(fx + 1.3 * s + eyeShift, headY + 5 * s, 1.5 * s, 2.2 * s);
       }
 
       // Tiny status bubble when sitting
       if (agent.state === 'sitting' && s >= 0.7) {
-        const bx = px;
+        const bx = fx;
         const by = headY - 11 * s;
         ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
         ctx.fillRect(bx - 18 * s, by, 36 * s, 9 * s);
@@ -1146,8 +1202,8 @@
       for (const a of state.agents) {
         let d = a.x + a.y;
         if (a.state === 'sitting') {
-          const isBack = (a.dir === 2 || a.dir === 3);
-          d = Math.floor(a.x) + Math.floor(a.y) + (isBack ? 0.45 : 0.55);
+          // 의자(depth +0.5)보다 살짝 뒤에 그려 앉은 사람이 의자에 가려지지 않게 한다
+          d = Math.floor(a.x) + Math.floor(a.y) + 0.56;
         }
         renderList.push({
           depth: d,
