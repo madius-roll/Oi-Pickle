@@ -627,6 +627,11 @@
         seatKey: null,
         timer: Math.random() * 1.5 + 0.5,
         walkPhase: 0,
+        workPhase: Math.random() * 6,
+        chatText: '',
+        chatTimer: 0,
+        chatCooldown: Math.random() * 4,
+        watering: false,
         palette,
         aiType,
         task: aiType.tasks[0]
@@ -699,8 +704,33 @@
       return false;
     }
 
+    const CHAT_PAIRS = [
+      ['문서 정리 끝!', '코드 리뷰 대기 중~'],
+      ['오늘 일정 챙겼어요!', '오, 든든하네요 ㅎㅎ'],
+      ['자료 조사 완료!', '바로 반영할게요'],
+      ['로컬 추론 빠르네~', 'GPU 열일 중이죠'],
+      ['잠깐 물 한 잔만요', '저도 다녀올래요!'],
+      ['배포 확인됐어요!', '수고하셨습니다 👍']
+    ];
+
+    function hasAdjacentPlant(gx, gy) {
+      for (const d of DIR_DELTAS) {
+        const it = state.items.get(keyOf(gx + d.dx, gy + d.dy));
+        if (it && it.type === 'plant') return dirBetween({ x: gx, y: gy }, it);
+      }
+      return -1;
+    }
+
     function updateAgents(dt) {
+      state.animTime = (state.animTime || 0) + dt;
       for (const a of state.agents) {
+        if (a.chatCooldown > 0) a.chatCooldown -= dt;
+        if (a.chatTimer > 0) {
+          a.chatTimer -= dt;
+          if (a.chatTimer <= 0) a.chatText = '';
+        }
+        a.watering = false;
+
         // 1. SITTING STATE: Cannot move while seated!
         if (a.state === 'sitting') {
           const ch = a.seatKey ? state.items.get(a.seatKey) : null;
@@ -726,9 +756,16 @@
             const frontKey = keyOf(ch.x + fd.dx, ch.y + fd.dy);
             const frontProp = state.deskProps.get(frontKey);
             if (frontProp) {
-              if (frontProp.type === 'computer') a.task = '💻 작업 중';
-              else if (frontProp.type === 'notebook') a.task = '✍️ 필기 중';
-              else if (frontProp.type === 'deskplant') a.task = '🪴 멍때리는 중';
+              if (frontProp.type === 'computer') {
+                a.task = '💻 작업 중';
+                a.workPhase = (a.workPhase || 0) + dt * 7.5;
+              } else if (frontProp.type === 'notebook') {
+                a.task = '✍️ 필기 중';
+                a.workPhase = (a.workPhase || 0) + dt * 5.5;
+              } else if (frontProp.type === 'deskplant') {
+                a.task = '🪴 멍때리는 중';
+                a.workPhase = (a.workPhase || 0) + dt * 2.0;
+              }
             } else {
               a.task = '🪑 대기 중';
             }
@@ -748,6 +785,13 @@
 
         // 2. IDLE (STANDING STILL) STATE
         if (a.state === 'idle') {
+          const plantDir = hasAdjacentPlant(Math.floor(a.x), Math.floor(a.y));
+          if (plantDir >= 0 && !a.chatText) {
+            a.dir = plantDir;
+            a.watering = true;
+            a.task = '💧 물 주는 중';
+            a.workPhase = (a.workPhase || 0) + dt * 4.5;
+          }
           a.timer -= dt;
           if (a.timer <= 0) {
             if (Math.random() < 0.5) {
@@ -825,6 +869,28 @@
           a.x += (dx / dist) * step;
           a.y += (dy / dist) * step;
           a.walkPhase += dt * 6.5;
+        }
+      }
+
+      // 4. Short character banter when two non-sitting agents pass near each other
+      for (let i = 0; i < state.agents.length; i++) {
+        const a = state.agents[i];
+        if (a.state === 'sitting' || a.chatTimer > 0 || a.chatCooldown > 0) continue;
+        for (let j = i + 1; j < state.agents.length; j++) {
+          const b = state.agents[j];
+          if (b.state === 'sitting' || b.chatTimer > 0 || b.chatCooldown > 0) continue;
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 1.75) {
+            const pair = CHAT_PAIRS[Math.floor(Math.random() * CHAT_PAIRS.length)];
+            a.chatText = pair[0];
+            b.chatText = pair[1];
+            a.chatTimer = b.chatTimer = 2.6;
+            a.chatCooldown = b.chatCooldown = 11 + Math.random() * 6;
+            a.dir = dirBetween({ x: a.x, y: a.y }, { x: b.x, y: b.y });
+            b.dir = oppositeDir(a.dir);
+            if (a.state === 'wander' && !a.seatKey) { a.state = 'idle'; a.timer = 2.2; }
+            if (b.state === 'wander' && !b.seatKey) { b.state = 'idle'; b.timer = 2.2; }
+            break;
+          }
         }
       }
     }
@@ -998,13 +1064,45 @@
       return { x: cx, y: top + dh * FURN.deskTop };
     }
 
-    function drawDeskComputer(cx, cy, s, rot) {
+    function drawDeskComputer(cx, cy, s, rot, active = false) {
       const im = spritePack.props.comp[spriteDir(rot, 'prop')];
       if (im && im.complete && im.naturalWidth) {
         const dh = FURN.compH * s;
         const dw = dh * (im.naturalWidth / im.naturalHeight);
         const c = deskTopCenter(cx, cy, s);
-        ctx.drawImage(im, c.x - dw / 2, c.y + 2 * s - dh, dw, dh);
+        const topY = c.y + 2 * s - dh;
+        if (active) {
+          const pulse = 0.45 + 0.35 * Math.sin((state.animTime || 0) * 5.2);
+          ctx.save();
+          ctx.fillStyle = `rgba(56, 189, 248, ${0.18 * pulse})`;
+          ctx.beginPath();
+          ctx.ellipse(c.x, topY + dh * 0.42, dw * 0.55, dh * 0.42, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.drawImage(im, c.x - dw / 2, topY, dw, dh);
+        if (active) {
+          const t = state.animTime || 0;
+          const screenVisible = (rot === 2 || rot === 3);
+          ctx.save();
+          if (screenVisible) {
+            const sx = c.x - dw * 0.18;
+            const sy = topY + dh * 0.22;
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.85)';
+            const w1 = (4 + 3 * Math.sin(t * 7)) * s;
+            const w2 = (3 + 3 * Math.cos(t * 5.5)) * s;
+            ctx.fillRect(sx, sy, Math.max(2 * s, w1), 1.4 * s);
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+            ctx.fillRect(sx, sy + 2.6 * s, Math.max(2 * s, w2), 1.4 * s);
+          } else {
+            // Back of monitor: subtle power LED + soft cyan rim glow
+            ctx.fillStyle = (Math.sin(t * 6) > 0) ? '#34d399' : '#38bdf8';
+            ctx.beginPath();
+            ctx.arc(c.x + dw * 0.16, topY + dh * 0.52, Math.max(1.2, 1.3 * s), 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
       }
     }
 
@@ -1054,9 +1152,22 @@
       drawIsoDiamond(bx, by + TILE_H * 0.25 * s, TILE_W * 0.45 * s, TILE_H * 0.45 * s, 'rgba(0,0,0,0.2)');
       const drawH = FURN.seatH * s * (im.naturalHeight / FURN.seatRef);
       const drawW = drawH * (im.naturalWidth / im.naturalHeight);
-      const bottomY = by + TILE_H * 0.5 * s - FURN.chairH * FURN.chairFoot * s + FURN.seatDrop * s;
+      const isWorking = agent.task && (agent.task.includes('작업') || agent.task.includes('필기'));
+      const typeBob = isWorking ? Math.sin((agent.workPhase || 0) * 2.2) * 0.45 * s : 0;
+      const bottomY = by + TILE_H * 0.5 * s - FURN.chairH * FURN.chairFoot * s + FURN.seatDrop * s + typeBob;
       const left = bx - drawW / 2 + FURN.seatDX * s;
       ctx.drawImage(im, left, bottomY - drawH, drawW, drawH);
+      if (isWorking && s >= 0.65) {
+        const phase = ((agent.workPhase || 0) * 0.35) % 1;
+        const fxY = bottomY - drawH - (2 + phase * 8) * s;
+        ctx.save();
+        ctx.globalAlpha = 1 - phase;
+        ctx.fillStyle = agent.task.includes('작업') ? '#38bdf8' : '#fbbf24';
+        ctx.font = `700 ${Math.max(7, Math.round(5.5 * s))}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.fillText(agent.task.includes('작업') ? '</>' : '✎', bx + (agent.dir === 0 || agent.dir === 3 ? 6 : -6) * s, fxY);
+        ctx.restore();
+      }
       return { x: bx + FURN.seatDX * s, top: bottomY - drawH };
     }
 
@@ -1156,6 +1267,31 @@
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(label, bodyX, by + boxH / 2 + 0.5);
+
+          if (agent.watering) {
+            const wp = ((agent.workPhase || 0) * 0.4) % 1;
+            ctx.save();
+            ctx.globalAlpha = 1 - wp;
+            ctx.fillStyle = '#38bdf8';
+            ctx.font = `${Math.max(8, Math.round(6.5 * s))}px sans-serif`;
+            ctx.fillText('💧', bodyX + 8 * s, yBase - drawH * 0.55 - wp * 10 * s);
+            ctx.restore();
+          }
+
+          if (agent.chatText) {
+            ctx.font = `600 ${Math.max(8, Math.round(7.2 * s))}px Inter, sans-serif`;
+            const cw = ctx.measureText(agent.chatText).width + 10 * s;
+            const ch = 12 * s;
+            const cx2 = bodyX - cw / 2;
+            const cy2 = by - ch - 4 * s;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(cx2, cy2, cw, ch);
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = Math.max(1, 1 * s);
+            ctx.strokeRect(cx2, cy2, cw, ch);
+            ctx.fillStyle = '#0f172a';
+            ctx.fillText(agent.chatText, bodyX, cy2 + ch / 2 + 0.5);
+          }
         }
         return;
       }
@@ -1351,8 +1487,17 @@
       // 4. Depth-Sorted Renderables (Furniture + Agents)
       //   착석 중인 의자는 통합 스프라이트에 이미 들어 있으므로 빈 의자를 그리지 않는다.
       const seatedKeys = new Set();
+      const activeDeskKeys = new Set();
       for (const a of state.agents) {
-        if (a.state === 'sitting' && a.seatKey) seatedKeys.add(a.seatKey);
+        if (a.state === 'sitting' && a.seatKey) {
+          seatedKeys.add(a.seatKey);
+          const ch = state.items.get(a.seatKey);
+          if (ch) {
+            const dd = findDeskDirectionAround(ch.x, ch.y, ch.rot);
+            const fd = DIR_DELTAS[dd];
+            activeDeskKeys.add(keyOf(ch.x + fd.dx, ch.y + fd.dy));
+          }
+        }
       }
       const renderList = [];
       for (const it of state.items.values()) {
@@ -1384,7 +1529,7 @@
             drawDesk(p.x, p.y, s, it.rot, it.variant);
             const prop = state.deskProps.get(keyOf(it.x, it.y));
             if (prop) {
-              if (prop.type === 'computer') drawDeskComputer(p.x, p.y, s, prop.rot);
+              if (prop.type === 'computer') drawDeskComputer(p.x, p.y, s, prop.rot, activeDeskKeys.has(keyOf(it.x, it.y)));
               else if (prop.type === 'notebook') drawDeskNotebook(p.x, p.y, s, prop.rot);
               else if (prop.type === 'deskplant') drawDeskPlant(p.x, p.y, s);
             }
