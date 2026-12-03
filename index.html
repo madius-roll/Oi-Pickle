@@ -979,17 +979,72 @@
       return -1;
     }
 
+    function hasAdjacentFrontType(gx, gy, type) {
+      for (const d of DIR_DELTAS) {
+        const it = state.items.get(keyOf(gx + d.dx, gy + d.dy));
+        if (it && it.type === type) {
+          const frontDir = (((it.rot || 0) % 4) + 4) % 4;
+          if (dirBetween(it, { x: gx, y: gy }) === frontDir) {
+            return dirBetween({ x: gx, y: gy }, it);
+          }
+        }
+      }
+      return -1;
+    }
+
+    function getMeetingMasterKey(it) {
+      if (!it) return null;
+      if (it.type === 'meeting_table') return keyOf(it.x, it.y);
+      if (it.type === 'meeting_table_part') return it.masterKey || keyOf(it.x, it.y);
+      return null;
+    }
+
+    function hasClearChatPath(a, b) {
+      const ax = Math.floor(a.x), ay = Math.floor(a.y);
+      const bx = Math.floor(b.x), by = Math.floor(b.y);
+      const steps = Math.max(Math.abs(bx - ax), Math.abs(by - ay), 1);
+      for (let i = 0; i <= steps; i++) {
+        const tx = Math.round(ax + ((bx - ax) * i) / steps);
+        const ty = Math.round(ay + ((by - ay) * i) / steps);
+        const it = state.items.get(keyOf(tx, ty));
+        if (it && (it.type === 'partition' || it.type === 'whiteboard' || it.type === 'desk' || it.type === 'coffee_machine')) return false;
+      }
+      return true;
+    }
+
     function hasAdjacentPlant(gx, gy) {
       return hasAdjacentType(gx, gy, 'plant');
     }
 
     function updateAgents(dt) {
       state.animTime = (state.animTime || 0) + dt;
+      // 회의탁자별 착석자 집계 (1명=대기, 2명이상=교대 발언 최대 1명)
+      const meetingGroups = new Map();
+      for (const ag of state.agents) {
+        if (ag.state !== 'sitting' || !ag.seatKey) continue;
+        const ch = state.items.get(ag.seatKey);
+        if (!ch || ch.type !== 'chair') continue;
+        const dd = findDeskDirectionAround(ch.x, ch.y, ch.rot);
+        const fd = DIR_DELTAS[dd];
+        const frontIt = state.items.get(keyOf(ch.x + fd.dx, ch.y + fd.dy));
+        if (frontIt && isMeetingLongSide(ch.x, ch.y, frontIt)) {
+          const mk = getMeetingMasterKey(frontIt);
+          if (mk) {
+            if (!meetingGroups.has(mk)) meetingGroups.set(mk, []);
+            meetingGroups.get(mk).push(ag.id);
+          }
+        }
+      }
+
       for (const a of state.agents) {
         if (a.chatCooldown > 0) a.chatCooldown -= dt;
         if (a.chatTimer > 0) {
           a.chatTimer -= dt;
-          if (a.chatTimer <= 0) a.chatText = '';
+          if (a.chatTimer <= 0) { a.chatText = ''; a.chatSlot = 0; }
+        }
+        if (a.chatPause > 0) {
+          a.chatPause -= dt;
+          continue;
         }
         a.watering = false;
 
@@ -1046,8 +1101,14 @@
             const frontItem = state.items.get(frontKey);
             const frontProp = state.deskProps.get(frontKey);
             if (frontItem && isMeetingLongSide(ch.x, ch.y, frontItem)) {
-              const mTasks = ['🗣️ 회의 중', '📊 브리핑 중', '💡 아이디어 중'];
-              a.task = mTasks[a.id % mTasks.length];
+              const mk = getMeetingMasterKey(frontItem);
+              const group = mk ? (meetingGroups.get(mk) || []) : [];
+              if (group.length <= 1) {
+                a.task = '🪑 회의 대기';
+              } else {
+                const spkIdx = Math.floor((state.animTime || 0) / 3.0) % group.length;
+                a.task = (group[spkIdx] === a.id) ? '🗣️ 발언 중' : '👂 경청 중';
+              }
               a.workPhase = (a.workPhase || 0) + dt * 4.0;
             } else if (frontProp) {
               if (frontProp.type === 'computer') {
@@ -1120,9 +1181,9 @@
         if (a.state === 'idle') {
           const ax = Math.floor(a.x);
           const ay = Math.floor(a.y);
-          const coffeeDir = hasAdjacentType(ax, ay, 'coffee_machine');
-          const boardDir = hasAdjacentType(ax, ay, 'whiteboard');
-          const sofaDir = hasAdjacentType(ax, ay, 'sofa');
+          const coffeeDir = hasAdjacentFrontType(ax, ay, 'coffee_machine');
+          const boardDir = hasAdjacentFrontType(ax, ay, 'whiteboard');
+          const sofaDir = hasAdjacentFrontType(ax, ay, 'sofa');
           const plantDir = hasAdjacentPlant(ax, ay);
           if (!a.chatText) {
             if (coffeeDir >= 0) {
@@ -1269,23 +1330,25 @@
         }
       }
 
-      // 4. Short character banter when two non-sitting agents pass near each other
+      // 4. Short character banter when two non-sitting agents pass near each other (with line-of-sight check)
       for (let i = 0; i < state.agents.length; i++) {
         const a = state.agents[i];
-        if (a.state === 'sitting' || a.chatTimer > 0 || a.chatCooldown > 0) continue;
+        if (a.state === 'sitting' || a.state === 'exiting' || a.chatTimer > 0 || a.chatCooldown > 0) continue;
         for (let j = i + 1; j < state.agents.length; j++) {
           const b = state.agents[j];
-          if (b.state === 'sitting' || b.chatTimer > 0 || b.chatCooldown > 0) continue;
-          if (Math.hypot(a.x - b.x, a.y - b.y) < 1.75) {
+          if (b.state === 'sitting' || b.state === 'exiting' || b.chatTimer > 0 || b.chatCooldown > 0) continue;
+          if (Math.hypot(a.x - b.x, a.y - b.y) < 1.75 && hasClearChatPath(a, b)) {
             const pair = CHAT_PAIRS[Math.floor(Math.random() * CHAT_PAIRS.length)];
             a.chatText = pair[0];
             b.chatText = pair[1];
+            a.chatSlot = 0;
+            b.chatSlot = 1; // 위/아래 분리해 말풍선 겹침 0px²
             a.chatTimer = b.chatTimer = 2.6;
             a.chatCooldown = b.chatCooldown = 11 + Math.random() * 6;
             a.dir = dirBetween({ x: a.x, y: a.y }, { x: b.x, y: b.y });
             b.dir = oppositeDir(a.dir);
-            if (a.state === 'wander' && !a.seatKey) { a.state = 'idle'; a.timer = 2.2; }
-            if (b.state === 'wander' && !b.seatKey) { b.state = 'idle'; b.timer = 2.2; }
+            a.chatPause = 2.0;
+            b.chatPause = 2.0;
             break;
           }
         }
@@ -1743,9 +1806,9 @@
           if (agent.task.includes('작업') || agent.task.includes('필기') || agent.task.includes('회의')) sprite = pack.sit_work[sd];
           else sprite = pack.sit_idle[sd];
         } else if (agent.state === 'wander' || agent.state === 'exiting') {
-          // Smooth natural stride alternating stand <-> walk stride without direction flipping!
+          // Smooth natural stride synchronized with bounce phase
           isWalk = true;
-          const stepPhase = Math.floor(agent.walkPhase / 1.5) % 2;
+          const stepPhase = Math.floor(agent.walkPhase / Math.PI) % 2;
           sprite = stepPhase === 0 ? pack.walk1[sd] : pack.walk2[sd];
         } else {
           // 'idle': strictly standing still
@@ -1755,7 +1818,7 @@
 
       if (sprite && sprite.complete && sprite.naturalWidth) {
         const sitting = agent.state === 'sitting';
-        const bounce = isWalk ? Math.abs(Math.sin(agent.walkPhase * 2.1)) * 1.4 * s : 0;
+        const bounce = isWalk ? Math.abs(Math.sin(agent.walkPhase)) * 1.4 * s : 0;
         const drawH = (sitting ? FURN.sitH : 38) * s;
         const drawW = drawH * (sprite.naturalWidth / sprite.naturalHeight);
         let bodyX = px;
@@ -1822,7 +1885,7 @@
             const cw = ctx.measureText(agent.chatText).width + 10 * s;
             const ch = 12 * s;
             const cx2 = bodyX - cw / 2;
-            const cy2 = by - ch - 4 * s;
+            const cy2 = by - ch - (4 + (agent.chatSlot ? 15 : 0)) * s;
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(cx2, cy2, cw, ch);
             ctx.strokeStyle = '#334155';
