@@ -748,23 +748,137 @@
     function isWalkable(gx, gy, allowChairKey = null) {
       if (!inBounds(gx, gy)) return false;
       const k = keyOf(gx, gy);
-      if (allowChairKey && k === allowChairKey) return true;
       const it = state.items.get(k);
       if (!it) return true;
-      if (['desk', 'plant', 'partition', 'meeting_table', 'meeting_table_part', 'whiteboard', 'sofa', 'coffee_machine', 'coffee_table'].includes(it.type)) return false;
-      return true;
+      if (it.type === 'chair' || it.type === 'sofa') {
+        return Boolean(allowChairKey && k === allowChairKey);
+      }
+      return false;
     }
 
-    function findFreeChair(excludeAgentId) {
+    function findPathBFS(sx, sy, gx, gy, allowChairKey = null, blockedKeys = null) {
+      if (sx === gx && sy === gy) return [];
+      const visited = new Uint8Array(GRID_W * GRID_H);
+      const parent = new Int16Array(GRID_W * GRID_H).fill(-1);
+      const parentDir = new Int8Array(GRID_W * GRID_H).fill(-1);
+      const q = [];
+      const startIdx = sy * GRID_W + sx;
+      const goalIdx = gy * GRID_W + gx;
+      visited[startIdx] = 1;
+      q.push(startIdx);
+      let head = 0;
+      let found = false;
+      while (head < q.length) {
+        const cur = q[head++];
+        if (cur === goalIdx) { found = true; break; }
+        const cx = cur % GRID_W;
+        const cy = (cur / GRID_W) | 0;
+        for (let d = 0; d < 4; d++) {
+          const dd = DIR_DELTAS[d];
+          const nx = cx + dd.dx;
+          const ny = cy + dd.dy;
+          if (!inBounds(nx, ny)) continue;
+          const nIdx = ny * GRID_W + nx;
+          if (visited[nIdx]) continue;
+          const nk = keyOf(nx, ny);
+          if (blockedKeys && blockedKeys.has(nk)) continue;
+          if (!isWalkable(nx, ny, allowChairKey)) continue;
+          // allowChairKey can only be entered as the final destination
+          const nit = state.items.get(nk);
+          if (nit && (nit.type === 'chair' || nit.type === 'sofa') && nIdx !== goalIdx) continue;
+          visited[nIdx] = 1;
+          parent[nIdx] = cur;
+          parentDir[nIdx] = d;
+          q.push(nIdx);
+        }
+      }
+      if (!found) return null;
+      const path = [];
+      let cur = goalIdx;
+      while (cur !== startIdx) {
+        path.push({ x: cur % GRID_W, y: (cur / GRID_W) | 0, dir: parentDir[cur] });
+        cur = parent[cur];
+      }
+      path.reverse();
+      return path;
+    }
+
+    function findFreeChair(excludeAgentId, fromX = null, fromY = null) {
       const seats = [];
       for (const [k, it] of state.items.entries()) {
         if (it.type === 'chair' || it.type === 'sofa') {
-          const occupied = state.agents.some(a => a.id !== excludeAgentId && a.seatKey === k);
-          if (!occupied) seats.push(it);
+          const occupied = state.agents.some(a => a.id !== excludeAgentId && (a.seatKey === k || a.exitingKey === k));
+          if (occupied) continue;
+          if (fromX !== null && fromY !== null) {
+            const path = findPathBFS(fromX, fromY, it.x, it.y, k);
+            if (!path) continue;
+          }
+          seats.push(it);
         }
       }
       if (seats.length === 0) return null;
       return seats[Math.floor(Math.random() * seats.length)];
+    }
+
+    function isTileOccupiedByOtherAgent(gx, gy, selfId) {
+      for (const b of state.agents) {
+        if (b.id === selfId) continue;
+        if (Math.floor(b.x) === gx && Math.floor(b.y) === gy) return b;
+        if ((b.state === 'wander' || b.state === 'exiting') && Math.floor(b.stepX) === gx && Math.floor(b.stepY) === gy) return b;
+      }
+      return null;
+    }
+
+    function getOtherAgentBlockedKeys(selfId) {
+      const s = new Set();
+      for (const b of state.agents) {
+        if (b.id === selfId) continue;
+        s.add(keyOf(Math.floor(b.x), Math.floor(b.y)));
+        if (b.state === 'wander' || b.state === 'exiting') {
+          s.add(keyOf(Math.floor(b.stepX), Math.floor(b.stepY)));
+        }
+      }
+      return s;
+    }
+
+    function findNearestPassingBay(sx, sy, blockedKeys) {
+      const visited = new Uint8Array(GRID_W * GRID_H);
+      const q = [sy * GRID_W + sx];
+      visited[sy * GRID_W + sx] = 1;
+      let head = 0;
+      while (head < q.length) {
+        const cur = q[head++];
+        const cx = cur % GRID_W, cy = (cur / GRID_W) | 0;
+        let openN = 0;
+        for (let d = 0; d < 4; d++) {
+          if (isWalkable(cx + DIR_DELTAS[d].dx, cy + DIR_DELTAS[d].dy, null)) openN++;
+        }
+        if (openN >= 3 && (cx !== sx || cy !== sy)) return { x: cx, y: cy };
+        for (let d = 0; d < 4; d++) {
+          const nx = cx + DIR_DELTAS[d].dx, ny = cy + DIR_DELTAS[d].dy;
+          if (!inBounds(nx, ny)) continue;
+          const idx = ny * GRID_W + nx;
+          if (visited[idx]) continue;
+          if (blockedKeys && blockedKeys.has(keyOf(nx, ny))) continue;
+          if (!isWalkable(nx, ny, null)) continue;
+          visited[idx] = 1;
+          q.push(idx);
+        }
+      }
+      return null;
+    }
+
+    function findOpenExitNeighbor(cx, cy, preferDir, selfId) {
+      const dirs = [0, 1, 2, 3].sort((d1, d2) => (d1 === preferDir ? -1 : d2 === preferDir ? 1 : 0));
+      for (const d of dirs) {
+        const dd = DIR_DELTAS[d];
+        const ex = cx + dd.dx;
+        const ey = cy + dd.dy;
+        if (isWalkable(ex, ey, null) && !isTileOccupiedByOtherAgent(ex, ey, selfId)) {
+          return { x: ex, y: ey, dir: d };
+        }
+      }
+      return null;
     }
 
     function findDeskDirectionAround(cx, cy, fallbackRot) {
@@ -786,19 +900,65 @@
       const gy = Math.floor(a.goalY);
       if (cx === gx && cy === gy) return false;
 
-      const xStep = gx !== cx ? { nx: cx + Math.sign(gx - cx), ny: cy, dir: gx > cx ? 0 : 2 } : null;
-      const yStep = gy !== cy ? { nx: cx, ny: cy + Math.sign(gy - cy), dir: gy > cy ? 1 : 3 } : null;
+      const path = findPathBFS(cx, cy, gx, gy, a.seatKey);
+      if (!path || path.length === 0) return false;
 
-      const ordered = (a.axisOrder === 'y') ? [yStep, xStep] : [xStep, yStep];
-      for (const c of ordered) {
-        if (c && isWalkable(c.nx, c.ny, a.seatKey)) {
-          a.stepX = c.nx + 0.5;
-          a.stepY = c.ny + 0.5;
-          a.dir = c.dir;
-          return true;
+      const next = path[0];
+      const blocker = isTileOccupiedByOtherAgent(next.x, next.y, a.id);
+      if (!blocker) {
+        a.stepX = next.x + 0.5;
+        a.stepY = next.y + 0.5;
+        a.dir = next.dir;
+        a.waitTimer = 0;
+        return true;
+      }
+
+      // Try detour around occupied/claimed agent tiles
+      const blocked = getOtherAgentBlockedKeys(a.id);
+      const detour = findPathBFS(cx, cy, gx, gy, a.seatKey, blocked);
+      if (detour && detour.length > 0) {
+        const d0 = detour[0];
+        a.stepX = d0.x + 0.5;
+        a.stepY = d0.y + 0.5;
+        a.dir = d0.dir;
+        a.waitTimer = 0;
+        return true;
+      }
+
+      // Yield into a perpendicular side tile (passing bay) if available
+      const ndx = next.x - cx, ndy = next.y - cy;
+      for (let d = 0; d < 4; d++) {
+        const dd = DIR_DELTAS[d];
+        if (dd.dx * ndx + dd.dy * ndy !== 0) continue; // perpendicular only
+        const sx = cx + dd.dx, sy = cy + dd.dy;
+        if (!isWalkable(sx, sy, null) || blocked.has(keyOf(sx, sy))) continue;
+        a.stepX = sx + 0.5;
+        a.stepY = sy + 0.5;
+        a.dir = d;
+        a.waitTimer = 0;
+        return true;
+      }
+
+      // If no perpendicular bay here and blocker is also stuck, step back toward nearest passing bay (>=3 open neighbors)
+      if (a.id < blocker.id || a.id > blocker.id) {
+        const bay = findNearestPassingBay(cx, cy, blocked);
+        if (bay && (bay.x !== cx || bay.y !== cy)) {
+          const toBay = findPathBFS(cx, cy, bay.x, bay.y, null, blocked);
+          if (toBay && toBay.length > 0) {
+            a.stepX = toBay[0].x + 0.5;
+            a.stepY = toBay[0].y + 0.5;
+            a.dir = toBay[0].dir;
+            a.waitTimer = 0;
+            return true;
+          }
         }
       }
-      return false;
+
+      // Wait safely on current tile
+      a.stepX = cx + 0.5;
+      a.stepY = cy + 0.5;
+      a.waitTimer = 0.12;
+      return true;
     }
 
     const CHAT_PAIRS = [
@@ -852,11 +1012,20 @@
             a.workPhase = (a.workPhase || 0) + dt * 2.0;
             a.timer -= dt;
             if (a.timer <= 0) {
-              a.state = 'idle';
-              a.seatKey = null;
-              a.timer = 0.6;
-              const pool = a.aiType ? a.aiType.tasks : AGENT_TASKS;
-              a.task = pool[Math.floor(Math.random() * pool.length)];
+              const exitTile = findOpenExitNeighbor(ch.x, ch.y, oppositeDir(a.dir), a.id);
+              if (!exitTile) {
+                // 사방이 막혀 있으면 관통하지 않고 안전한 착석 자세 유지
+                a.timer = 0.4;
+              } else {
+                a.exitingKey = a.seatKey;
+                a.seatKey = null;
+                a.state = 'exiting';
+                a.goalX = exitTile.x + 0.5;
+                a.goalY = exitTile.y + 0.5;
+                a.stepX = exitTile.x + 0.5;
+                a.stepY = exitTile.y + 0.5;
+                a.dir = exitTile.dir;
+              }
             }
           } else {
             a.x = ch.x + 0.5;
@@ -897,13 +1066,52 @@
 
             a.timer -= dt;
             if (a.timer <= 0) {
-              // Stand up first -> becomes 'idle' before walking
-              a.state = 'idle';
-              a.seatKey = null;
-              a.timer = 0.6;
-              const pool = a.aiType ? a.aiType.tasks : AGENT_TASKS;
-              a.task = pool[Math.floor(Math.random() * pool.length)];
+              const exitTile = findOpenExitNeighbor(ch.x, ch.y, oppositeDir(deskDir), a.id);
+              if (!exitTile) {
+                a.timer = 0.4;
+              } else {
+                a.exitingKey = a.seatKey;
+                a.seatKey = null;
+                a.state = 'exiting';
+                a.goalX = exitTile.x + 0.5;
+                a.goalY = exitTile.y + 0.5;
+                a.stepX = exitTile.x + 0.5;
+                a.stepY = exitTile.y + 0.5;
+                a.dir = exitTile.dir;
+              }
             }
+          }
+          continue;
+        }
+
+        // 1b. EXITING SEAT: step off furniture onto an open floor tile before becoming idle
+        if (a.state === 'exiting') {
+          const exGx = Math.floor(a.stepX), exGy = Math.floor(a.stepY);
+          if (!isWalkable(exGx, exGy, null)) {
+            a.state = 'idle';
+            a.exitingKey = null;
+            a.x = Math.floor(a.x) + 0.5;
+            a.y = Math.floor(a.y) + 0.5;
+            a.stepX = a.x; a.stepY = a.y;
+            a.timer = 0.3;
+            continue;
+          }
+          const edx = a.stepX - a.x;
+          const edy = a.stepY - a.y;
+          const edist = Math.hypot(edx, edy);
+          if (edist < 0.05) {
+            a.x = a.stepX;
+            a.y = a.stepY;
+            a.exitingKey = null;
+            a.state = 'idle';
+            a.timer = 0.6;
+            const pool = a.aiType ? a.aiType.tasks : AGENT_TASKS;
+            a.task = pool[Math.floor(Math.random() * pool.length)];
+          } else {
+            const step = Math.min(edist, 1.65 * dt);
+            a.x += (edx / edist) * step;
+            a.y += (edy / edist) * step;
+            a.walkPhase += dt * 6.5;
           }
           continue;
         }
@@ -938,7 +1146,7 @@
           a.timer -= dt;
           if (a.timer <= 0) {
             if (Math.random() < 0.5) {
-              const chair = findFreeChair(a.id);
+              const chair = findFreeChair(a.id, Math.floor(a.x), Math.floor(a.y));
               if (chair) {
                 a.seatKey = keyOf(chair.x, chair.y);
                 a.goalX = chair.x + 0.5;
@@ -972,6 +1180,46 @@
         }
 
         // 3. WANDER (MOVING STRICTLY ALONG ISOMETRIC DIAGONALS)
+        // Validate seat reservation & next step tile every tick
+        if (a.seatKey) {
+          const seatIt = state.items.get(a.seatKey);
+          const takenByOther = state.agents.some(o => o.id !== a.id && o.state === 'sitting' && o.seatKey === a.seatKey);
+          if (!seatIt || (seatIt.type !== 'chair' && seatIt.type !== 'sofa') ||
+              Math.floor(a.goalX) !== seatIt.x || Math.floor(a.goalY) !== seatIt.y || takenByOther) {
+            a.seatKey = null;
+            a.state = 'idle';
+            a.stepX = Math.floor(a.x) + 0.5;
+            a.stepY = Math.floor(a.y) + 0.5;
+            a.goalX = a.stepX;
+            a.goalY = a.stepY;
+            a.timer = 0.3;
+            continue;
+          }
+        }
+        if (a.waitTimer > 0) {
+          a.waitTimer -= dt;
+          if (a.waitTimer <= 0) {
+            if (!pickNextDiagonalStep(a)) {
+              a.seatKey = null;
+              a.state = 'idle';
+              a.timer = 0.6;
+            }
+          }
+          continue;
+        }
+        const currGx = Math.floor(a.x), currGy = Math.floor(a.y);
+        const stepGx = Math.floor(a.stepX), stepGy = Math.floor(a.stepY);
+        if ((stepGx !== currGx || stepGy !== currGy) && !isWalkable(stepGx, stepGy, a.seatKey)) {
+          a.stepX = currGx + 0.5;
+          a.stepY = currGy + 0.5;
+          if (!pickNextDiagonalStep(a)) {
+            a.seatKey = null;
+            a.state = 'idle';
+            a.timer = 0.5;
+          }
+          continue;
+        }
+
         const dx = a.stepX - a.x;
         const dy = a.stepY - a.y;
         const dist = Math.hypot(dx, dy);
