@@ -1168,7 +1168,10 @@
     function seatPullFor(x, y, rot) {
       const d = DIR_DELTAS[rot % 4];
       const front = state.items.get(keyOf(x + d.dx, y + d.dy));
-      return (front && (front.type === 'desk' || front.type === 'meeting_table' || front.type === 'meeting_table_part')) ? FURN.seatPull : FURN.seatPullLone;
+      if (!front) return FURN.seatPullLone;
+      if (front.type === 'desk') return FURN.seatPull;
+      if (front.type === 'meeting_table' || front.type === 'meeting_table_part') return 0.44;
+      return FURN.seatPullLone;
     }
 
     function drawDesk(cx, cy, s, rot, variant = 0) {
@@ -1394,31 +1397,36 @@
     }
 
     function drawMeetingTable(cx, cy, s, rot, variant = 0) {
+      const horiz = ((rot || 0) % 2 === 0);
+      const u0 = -0.34, u1 = horiz ? 1.34 : 0.34;
+      const v0 = -0.34, v1 = horiz ? 0.34 : 1.34;
       const axis = DIR_DELTAS[(rot || 0) % 2];
       const mx = cx + (axis.dx - axis.dy) * (TILE_W / 4) * s;
       const my = cy + (axis.dx + axis.dy) * (TILE_H / 4) * s;
-      const arr = spritePack.extra['meeting_table'];
-      const im = arr ? arr[spriteDir(rot, 'meeting_table')] : null;
-      if (im && im.complete && im.naturalWidth) {
-        drawIsoDiamond(mx, my + TILE_H * 0.1 * s, TILE_W * 1.38 * s, TILE_H * 1.38 * s, 'rgba(0,0,0,0.18)');
-        const dw = 60 * s;
-        const dh = dw * (im.naturalHeight / im.naturalWidth);
-        ctx.drawImage(im, mx - dw / 2, my + 20 * s - dh, dw, dh);
-        return;
+      drawIsoDiamond(mx, my + TILE_H * 0.1 * s, TILE_W * 1.32 * s, TILE_H * 1.32 * s, 'rgba(0,0,0,0.16)');
+      const lw = 0.08;
+      // 4 outer corner legs (no middle legs)
+      drawIsoGridBox(cx, cy, s, u0, v0, u0 + lw, v0 + lw, 0, 7.5, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u1 - lw, v0, u1, v0 + lw, 0, 7.5, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u0, v1 - lw, u0 + lw, v1, 0, 7.5, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u1 - lw, v1 - lw, u1, v1, 0, 7.5, '#64748b', '#475569', '#334155');
+      // Unified 2x1 tabletop
+      drawIsoGridBox(cx, cy, s, u0, v0, u1, v1, 7.5, 9.5, '#e8bc88', '#cc9a66', '#b0804e');
+      if (horiz) {
+        // Center grommet
+        drawIsoGridBox(cx, cy, s, 0.42, -0.07, 0.58, 0.07, 9.5, 9.8, '#cbd5e1', '#94a3b8', '#64748b');
+        // Two meeting laptops
+        drawIsoGridBox(cx, cy, s, -0.10, -0.16, 0.14, 0.02, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
+        drawIsoGridBox(cx, cy, s, -0.10, -0.16, 0.14, -0.12, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
+        drawIsoGridBox(cx, cy, s, 0.86, -0.02, 1.10, 0.16, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
+        drawIsoGridBox(cx, cy, s, 0.86, 0.12, 1.10, 0.16, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
+      } else {
+        drawIsoGridBox(cx, cy, s, -0.07, 0.42, 0.07, 0.58, 9.5, 9.8, '#cbd5e1', '#94a3b8', '#64748b');
+        drawIsoGridBox(cx, cy, s, -0.16, -0.10, 0.02, 0.14, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
+        drawIsoGridBox(cx, cy, s, -0.16, -0.10, -0.12, 0.14, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
+        drawIsoGridBox(cx, cy, s, -0.02, 0.86, 0.16, 1.10, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
+        drawIsoGridBox(cx, cy, s, 0.12, 0.86, 0.16, 1.10, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
       }
-      const w = TILE_W * 0.94 * s;
-      const h = TILE_H * 0.94 * s;
-      const baseY = cy + TILE_H * 0.03 * s;
-      drawIsoDiamond(cx, baseY + 2 * s, w, h, 'rgba(0,0,0,0.18)');
-      const topCol = variant % 2 === 0 ? '#e2e8f0' : '#d6b384';
-      const leftCol = variant % 2 === 0 ? '#cbd5e1' : '#b68f5c';
-      const rightCol = variant % 2 === 0 ? '#94a3b8' : '#967245';
-      drawIsoBox(cx, baseY, w, h, 11 * s, topCol, leftCol, rightCol, '#334155');
-      // 중앙 회의용 노트북/자료 포인트
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(cx - 4 * s, baseY - 10 * s, 8 * s, 4 * s);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(cx - 3 * s, baseY - 14 * s, 6 * s, 4 * s);
     }
 
     function drawWhiteboard(cx, cy, s, rot) {
