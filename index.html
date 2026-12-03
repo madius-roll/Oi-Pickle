@@ -319,9 +319,20 @@
     }
 
     // [규칙 2] 의자를 책상/회의탁자 전면에 붙인다: 의자 rot = 책상 쪽, 책상 rot = 의자 쪽
+    function isMeetingLongSide(cx, cy, mt) {
+      if (!mt || (mt.type !== 'meeting_table' && mt.type !== 'meeting_table_part')) return false;
+      const d = dirBetween({ x: cx, y: cy }, mt);
+      // 1x2 회의탁자의 긴 면은 테이블 축(rot % 2)에 수직인 방향 (짧은 면 착석 불가)
+      return d !== -1 && (d % 2) !== ((mt.rot || 0) % 2);
+    }
+
     function faceChairToDesk(chair) {
       if (!chair || chair.type !== 'chair') return;
-      const desk = neighborItem(chair.x, chair.y, 'desk', chair.rot) || neighborItem(chair.x, chair.y, 'meeting_table', chair.rot) || neighborItem(chair.x, chair.y, 'meeting_table_part', chair.rot);
+      let desk = neighborItem(chair.x, chair.y, 'desk', chair.rot);
+      if (!desk) {
+        const mt = neighborItem(chair.x, chair.y, 'meeting_table', chair.rot) || neighborItem(chair.x, chair.y, 'meeting_table_part', chair.rot);
+        if (mt && isMeetingLongSide(chair.x, chair.y, mt)) desk = mt;
+      }
       if (!desk) return;
       const d = dirBetween(chair, desk);
       chair.rot = d;
@@ -635,15 +646,13 @@
       }
       state.items.set(keyOf(ox + 0, oy + 0), { x: ox + 0, y: oy + 0, type: 'whiteboard', rot: 0, variant: 0 });
       state.items.set(keyOf(ox + 3, oy + 0), { x: ox + 3, y: oy + 0, type: 'plant', rot: 0, variant: 0 });
-      // 2x1 회의탁자 + 6석 의자
+      // 1x2 일체형 회의탁자 + 긴 면 4석 의자 (짧은 면 착석 불가)
       state.items.set(keyOf(ox + 1, oy + 2), { x: ox + 1, y: oy + 2, type: 'meeting_table', rot: 0, variant: 0 });
       state.items.set(keyOf(ox + 2, oy + 2), { x: ox + 2, y: oy + 2, type: 'meeting_table_part', rot: 0, masterKey: keyOf(ox + 1, oy + 2) });
       state.items.set(keyOf(ox + 1, oy + 1), { x: ox + 1, y: oy + 1, type: 'chair', rot: 1, variant: 1 });
       state.items.set(keyOf(ox + 2, oy + 1), { x: ox + 2, y: oy + 1, type: 'chair', rot: 1, variant: 1 });
       state.items.set(keyOf(ox + 1, oy + 3), { x: ox + 1, y: oy + 3, type: 'chair', rot: 3, variant: 1 });
       state.items.set(keyOf(ox + 2, oy + 3), { x: ox + 2, y: oy + 3, type: 'chair', rot: 3, variant: 1 });
-      state.items.set(keyOf(ox + 0, oy + 2), { x: ox + 0, y: oy + 2, type: 'chair', rot: 0, variant: 1 });
-      state.items.set(keyOf(ox + 3, oy + 2), { x: ox + 3, y: oy + 2, type: 'chair', rot: 2, variant: 1 });
       return true;
     }
 
@@ -761,11 +770,11 @@
     function findDeskDirectionAround(cx, cy, fallbackRot) {
       const fd0 = DIR_DELTAS[fallbackRot];
       const item0 = state.items.get(keyOf(cx + fd0.dx, cy + fd0.dy));
-      if (item0 && (item0.type === 'desk' || item0.type === 'meeting_table' || item0.type === 'meeting_table_part')) return fallbackRot;
+      if (item0 && (item0.type === 'desk' || isMeetingLongSide(cx, cy, item0))) return fallbackRot;
       for (let d = 0; d < 4; d++) {
         const fd = DIR_DELTAS[d];
         const it = state.items.get(keyOf(cx + fd.dx, cy + fd.dy));
-        if (it && (it.type === 'desk' || it.type === 'meeting_table' || it.type === 'meeting_table_part')) return d;
+        if (it && (it.type === 'desk' || isMeetingLongSide(cx, cy, it))) return d;
       }
       return fallbackRot;
     }
@@ -1169,8 +1178,7 @@
       const d = DIR_DELTAS[rot % 4];
       const front = state.items.get(keyOf(x + d.dx, y + d.dy));
       if (!front) return FURN.seatPullLone;
-      if (front.type === 'desk') return FURN.seatPull;
-      if (front.type === 'meeting_table' || front.type === 'meeting_table_part') return 0.44;
+      if (front.type === 'desk' || isMeetingLongSide(x, y, front)) return FURN.seatPull;
       return FURN.seatPullLone;
     }
 
@@ -1398,35 +1406,20 @@
 
     function drawMeetingTable(cx, cy, s, rot, variant = 0) {
       const horiz = ((rot || 0) % 2 === 0);
-      const u0 = -0.34, u1 = horiz ? 1.34 : 0.34;
-      const v0 = -0.34, v1 = horiz ? 0.34 : 1.34;
+      const u0 = -0.42, u1 = horiz ? 1.42 : 0.38;
+      const v0 = -0.38, v1 = horiz ? 0.38 : 1.42;
       const axis = DIR_DELTAS[(rot || 0) % 2];
       const mx = cx + (axis.dx - axis.dy) * (TILE_W / 4) * s;
       const my = cy + (axis.dx + axis.dy) * (TILE_H / 4) * s;
-      drawIsoDiamond(mx, my + TILE_H * 0.1 * s, TILE_W * 1.32 * s, TILE_H * 1.32 * s, 'rgba(0,0,0,0.16)');
+      drawIsoDiamond(mx, my + TILE_H * 0.1 * s, TILE_W * 1.42 * s, TILE_H * 1.42 * s, 'rgba(0,0,0,0.16)');
       const lw = 0.08;
       // 4 outer corner legs (no middle legs)
-      drawIsoGridBox(cx, cy, s, u0, v0, u0 + lw, v0 + lw, 0, 7.5, '#64748b', '#475569', '#334155');
-      drawIsoGridBox(cx, cy, s, u1 - lw, v0, u1, v0 + lw, 0, 7.5, '#64748b', '#475569', '#334155');
-      drawIsoGridBox(cx, cy, s, u0, v1 - lw, u0 + lw, v1, 0, 7.5, '#64748b', '#475569', '#334155');
-      drawIsoGridBox(cx, cy, s, u1 - lw, v1 - lw, u1, v1, 0, 7.5, '#64748b', '#475569', '#334155');
-      // Unified 2x1 tabletop
-      drawIsoGridBox(cx, cy, s, u0, v0, u1, v1, 7.5, 9.5, '#e8bc88', '#cc9a66', '#b0804e');
-      if (horiz) {
-        // Center grommet
-        drawIsoGridBox(cx, cy, s, 0.42, -0.07, 0.58, 0.07, 9.5, 9.8, '#cbd5e1', '#94a3b8', '#64748b');
-        // Two meeting laptops
-        drawIsoGridBox(cx, cy, s, -0.10, -0.16, 0.14, 0.02, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
-        drawIsoGridBox(cx, cy, s, -0.10, -0.16, 0.14, -0.12, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
-        drawIsoGridBox(cx, cy, s, 0.86, -0.02, 1.10, 0.16, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
-        drawIsoGridBox(cx, cy, s, 0.86, 0.12, 1.10, 0.16, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
-      } else {
-        drawIsoGridBox(cx, cy, s, -0.07, 0.42, 0.07, 0.58, 9.5, 9.8, '#cbd5e1', '#94a3b8', '#64748b');
-        drawIsoGridBox(cx, cy, s, -0.16, -0.10, 0.02, 0.14, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
-        drawIsoGridBox(cx, cy, s, -0.16, -0.10, -0.12, 0.14, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
-        drawIsoGridBox(cx, cy, s, -0.02, 0.86, 0.16, 1.10, 9.5, 9.9, '#94a3b8', '#64748b', '#475569');
-        drawIsoGridBox(cx, cy, s, 0.12, 0.86, 0.16, 1.10, 9.9, 13.0, '#38bdf8', '#334155', '#1e293b');
-      }
+      drawIsoGridBox(cx, cy, s, u0, v0, u0 + lw, v0 + lw, 0, 8.0, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u1 - lw, v0, u1, v0 + lw, 0, 8.0, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u0, v1 - lw, u0 + lw, v1, 0, 8.0, '#64748b', '#475569', '#334155');
+      drawIsoGridBox(cx, cy, s, u1 - lw, v1 - lw, u1, v1, 0, 8.0, '#64748b', '#475569', '#334155');
+      // Clean unified 1x2 tabletop (no objects on top)
+      drawIsoGridBox(cx, cy, s, u0, v0, u1, v1, 8.0, 10.2, '#e8bc88', '#cc9a66', '#b0804e');
     }
 
     function drawWhiteboard(cx, cy, s, rot) {
