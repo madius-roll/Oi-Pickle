@@ -142,6 +142,12 @@
       <button data-tool="cluster8" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700">
         <span>📦</span><span>8석 구역 도장</span>
       </button>
+      <button data-tool="lounge4" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-amber-200 hover:bg-slate-700">
+        <span>☕</span><span>휴게존 도장</span>
+      </button>
+      <button data-tool="meeting4" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-teal-200 hover:bg-slate-700">
+        <span>🗣️</span><span>회의실 도장</span>
+      </button>
 
       <div class="h-6 w-px bg-slate-700 shrink-0"></div>
 
@@ -153,6 +159,21 @@
       </button>
       <button data-tool="partition" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700">
         <span>🧱</span><span>파티션</span>
+      </button>
+      <button data-tool="sofa" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-rose-200 hover:bg-slate-700">
+        <span>🛋️</span><span>소파</span>
+      </button>
+      <button data-tool="coffee_table" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-amber-200 hover:bg-slate-700">
+        <span>🍵</span><span>티테이블</span>
+      </button>
+      <button data-tool="coffee_machine" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-orange-200 hover:bg-slate-700">
+        <span>☕</span><span>커피머신</span>
+      </button>
+      <button data-tool="meeting_table" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-teal-200 hover:bg-slate-700">
+        <span>📋</span><span>회의탁자</span>
+      </button>
+      <button data-tool="whiteboard" class="tool-btn shrink-0 px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 bg-slate-800 border-slate-700 text-sky-200 hover:bg-slate-700">
+        <span>📊</span><span>화이트보드</span>
       </button>
 
       <div class="h-6 w-px bg-slate-700 shrink-0"></div>
@@ -290,23 +311,23 @@
       return n;
     }
 
-    // [규칙 2] 의자를 책상 전면에 붙인다: 의자 rot = 책상 쪽, 책상 rot = 의자 쪽
+    // [규칙 2] 의자를 책상/회의탁자 전면에 붙인다: 의자 rot = 책상 쪽, 책상 rot = 의자 쪽
     function faceChairToDesk(chair) {
       if (!chair || chair.type !== 'chair') return;
-      const desk = neighborItem(chair.x, chair.y, 'desk', chair.rot);
+      const desk = neighborItem(chair.x, chair.y, 'desk', chair.rot) || neighborItem(chair.x, chair.y, 'meeting_table', chair.rot);
       if (!desk) return;
       const d = dirBetween(chair, desk);
       chair.rot = d;
       // 책상에 붙은 의자가 하나뿐이면 책상 전면도 그 의자 쪽으로 돌린다
-      if (countNeighborType(desk.x, desk.y, 'chair') <= 1) desk.rot = oppositeDir(d);
+      if (desk.type === 'desk' && countNeighborType(desk.x, desk.y, 'chair') <= 1) desk.rot = oppositeDir(d);
     }
 
     function faceDeskToChair(desk) {
-      if (!desk || desk.type !== 'desk') return;
+      if (!desk || (desk.type !== 'desk' && desk.type !== 'meeting_table')) return;
       const chair = neighborItem(desk.x, desk.y, 'chair', oppositeDir(desk.rot));
       if (!chair) return;
       const d = dirBetween(desk, chair);
-      desk.rot = d;
+      if (desk.type === 'desk') desk.rot = d;
       chair.rot = oppositeDir(d);
     }
 
@@ -562,6 +583,57 @@
       return true;
     }
 
+    function placeLoungeAt(ox, oy, zoneColor = 2) {
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          if (!inBounds(ox + dx, oy + dy)) return false;
+        }
+      }
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          state.zones.set(keyOf(ox + dx, oy + dy), zoneColor);
+          state.items.delete(keyOf(ox + dx, oy + dy));
+          state.deskProps.delete(keyOf(ox + dx, oy + dy));
+        }
+      }
+      state.items.set(keyOf(ox + 0, oy + 0), { x: ox + 0, y: oy + 0, type: 'plant', rot: 0, variant: 0 });
+      state.items.set(keyOf(ox + 1, oy + 0), { x: ox + 1, y: oy + 0, type: 'sofa', rot: 1, variant: 0 });
+      state.items.set(keyOf(ox + 2, oy + 0), { x: ox + 2, y: oy + 0, type: 'sofa', rot: 1, variant: 0 });
+      state.items.set(keyOf(ox + 3, oy + 0), { x: ox + 3, y: oy + 0, type: 'coffee_machine', rot: 1, variant: 0 });
+      state.items.set(keyOf(ox + 1, oy + 1), { x: ox + 1, y: oy + 1, type: 'coffee_table', rot: 0, variant: 0 });
+      state.items.set(keyOf(ox + 2, oy + 1), { x: ox + 2, y: oy + 1, type: 'coffee_table', rot: 0, variant: 1 });
+      state.items.set(keyOf(ox + 0, oy + 2), { x: ox + 0, y: oy + 2, type: 'sofa', rot: 0, variant: 1 });
+      state.items.set(keyOf(ox + 3, oy + 3), { x: ox + 3, y: oy + 3, type: 'plant', rot: 0, variant: 0 });
+      return true;
+    }
+
+    function placeMeetingRoomAt(ox, oy, zoneColor = 3) {
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          if (!inBounds(ox + dx, oy + dy)) return false;
+        }
+      }
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          state.zones.set(keyOf(ox + dx, oy + dy), zoneColor);
+          state.items.delete(keyOf(ox + dx, oy + dy));
+          state.deskProps.delete(keyOf(ox + dx, oy + dy));
+        }
+      }
+      state.items.set(keyOf(ox + 0, oy + 0), { x: ox + 0, y: oy + 0, type: 'whiteboard', rot: 1, variant: 0 });
+      state.items.set(keyOf(ox + 3, oy + 0), { x: ox + 3, y: oy + 0, type: 'plant', rot: 0, variant: 0 });
+      // 2x1 회의탁자 + 6석 의자
+      state.items.set(keyOf(ox + 1, oy + 2), { x: ox + 1, y: oy + 2, type: 'meeting_table', rot: 0, variant: 0 });
+      state.items.set(keyOf(ox + 2, oy + 2), { x: ox + 2, y: oy + 2, type: 'meeting_table', rot: 0, variant: 1 });
+      state.items.set(keyOf(ox + 1, oy + 1), { x: ox + 1, y: oy + 1, type: 'chair', rot: 1, variant: 1 });
+      state.items.set(keyOf(ox + 2, oy + 1), { x: ox + 2, y: oy + 1, type: 'chair', rot: 1, variant: 1 });
+      state.items.set(keyOf(ox + 1, oy + 3), { x: ox + 1, y: oy + 3, type: 'chair', rot: 3, variant: 1 });
+      state.items.set(keyOf(ox + 2, oy + 3), { x: ox + 2, y: oy + 3, type: 'chair', rot: 3, variant: 1 });
+      state.items.set(keyOf(ox + 0, oy + 2), { x: ox + 0, y: oy + 2, type: 'chair', rot: 0, variant: 1 });
+      state.items.set(keyOf(ox + 3, oy + 2), { x: ox + 3, y: oy + 2, type: 'chair', rot: 2, variant: 1 });
+      return true;
+    }
+
     function loadPreset7Parts() {
       state.items.clear();
       state.zones.clear();
@@ -580,6 +652,9 @@
       for (const p of coords) {
         placeCluster8At(p.x, p.y, p.r, p.c);
       }
+      // 중앙 회의실(6석) + 우측 하단 휴게존 배치
+      placeMeetingRoomAt(9, 10, 3);
+      placeLoungeAt(19, 17, 2);
       let idx = 0;
       for (const [k, it] of state.items.entries()) {
         if (it.type === 'desk') {
@@ -588,10 +663,10 @@
           idx++;
         }
       }
-      syncAgentsCount(10);
+      syncAgentsCount(12);
       updateStats();
       saveToLocal();
-      showToast('8석씩 7파트 (총 56석) 예시 레이아웃을 불러왔습니다');
+      showToast('8석×7파트 + 회의실(6석) + 휴게존 예시를 불러왔습니다');
       playTone(523, 0.08);
     }
 
@@ -654,7 +729,7 @@
       if (allowChairKey && k === allowChairKey) return true;
       const it = state.items.get(k);
       if (!it) return true;
-      if (it.type === 'desk' || it.type === 'plant' || it.type === 'partition') return false;
+      if (['desk', 'plant', 'partition', 'meeting_table', 'whiteboard', 'sofa', 'coffee_machine', 'coffee_table'].includes(it.type)) return false;
       return true;
     }
 
@@ -673,11 +748,11 @@
     function findDeskDirectionAround(cx, cy, fallbackRot) {
       const fd0 = DIR_DELTAS[fallbackRot];
       const item0 = state.items.get(keyOf(cx + fd0.dx, cy + fd0.dy));
-      if (item0 && item0.type === 'desk') return fallbackRot;
+      if (item0 && (item0.type === 'desk' || item0.type === 'meeting_table')) return fallbackRot;
       for (let d = 0; d < 4; d++) {
         const fd = DIR_DELTAS[d];
         const it = state.items.get(keyOf(cx + fd.dx, cy + fd.dy));
-        if (it && it.type === 'desk') return d;
+        if (it && (it.type === 'desk' || it.type === 'meeting_table')) return d;
       }
       return fallbackRot;
     }
@@ -709,16 +784,21 @@
       ['오늘 일정 챙겼어요!', '오, 든든하네요 ㅎㅎ'],
       ['자료 조사 완료!', '바로 반영할게요'],
       ['로컬 추론 빠르네~', 'GPU 열일 중이죠'],
-      ['잠깐 물 한 잔만요', '저도 다녀올래요!'],
-      ['배포 확인됐어요!', '수고하셨습니다 👍']
+      ['잠깐 커피 한 잔?', '저도 휴게존 갈래요!'],
+      ['배포 확인됐어요!', '수고하셨습니다 👍'],
+      ['회의실에서 잠깐 볼까요?', '네, 보드 챙길게요!']
     ];
 
-    function hasAdjacentPlant(gx, gy) {
+    function hasAdjacentType(gx, gy, type) {
       for (const d of DIR_DELTAS) {
         const it = state.items.get(keyOf(gx + d.dx, gy + d.dy));
-        if (it && it.type === 'plant') return dirBetween({ x: gx, y: gy }, it);
+        if (it && it.type === type) return dirBetween({ x: gx, y: gy }, it);
       }
       return -1;
+    }
+
+    function hasAdjacentPlant(gx, gy) {
+      return hasAdjacentType(gx, gy, 'plant');
     }
 
     function updateAgents(dt) {
@@ -754,8 +834,13 @@
 
             const fd = DIR_DELTAS[deskDir];
             const frontKey = keyOf(ch.x + fd.dx, ch.y + fd.dy);
+            const frontItem = state.items.get(frontKey);
             const frontProp = state.deskProps.get(frontKey);
-            if (frontProp) {
+            if (frontItem && frontItem.type === 'meeting_table') {
+              const mTasks = ['🗣️ 회의 중', '📊 브리핑 중', '💡 아이디어 중'];
+              a.task = mTasks[a.id % mTasks.length];
+              a.workPhase = (a.workPhase || 0) + dt * 4.0;
+            } else if (frontProp) {
               if (frontProp.type === 'computer') {
                 a.task = '💻 작업 중';
                 a.workPhase = (a.workPhase || 0) + dt * 7.5;
@@ -785,12 +870,30 @@
 
         // 2. IDLE (STANDING STILL) STATE
         if (a.state === 'idle') {
-          const plantDir = hasAdjacentPlant(Math.floor(a.x), Math.floor(a.y));
-          if (plantDir >= 0 && !a.chatText) {
-            a.dir = plantDir;
-            a.watering = true;
-            a.task = '💧 물 주는 중';
-            a.workPhase = (a.workPhase || 0) + dt * 4.5;
+          const ax = Math.floor(a.x);
+          const ay = Math.floor(a.y);
+          const coffeeDir = hasAdjacentType(ax, ay, 'coffee_machine');
+          const boardDir = hasAdjacentType(ax, ay, 'whiteboard');
+          const sofaDir = hasAdjacentType(ax, ay, 'sofa');
+          const plantDir = hasAdjacentPlant(ax, ay);
+          if (!a.chatText) {
+            if (coffeeDir >= 0) {
+              a.dir = coffeeDir;
+              a.task = '☕ 커피 한 잔';
+              a.workPhase = (a.workPhase || 0) + dt * 4.0;
+            } else if (boardDir >= 0) {
+              a.dir = boardDir;
+              a.task = '📝 보드 정리';
+              a.workPhase = (a.workPhase || 0) + dt * 4.0;
+            } else if (sofaDir >= 0) {
+              a.dir = sofaDir;
+              a.task = '🛋️ 휴식 중';
+            } else if (plantDir >= 0) {
+              a.dir = plantDir;
+              a.watering = true;
+              a.task = '💧 물 주는 중';
+              a.workPhase = (a.workPhase || 0) + dt * 4.5;
+            }
           }
           a.timer -= dt;
           if (a.timer <= 0) {
@@ -1004,11 +1107,11 @@
       };
     }
 
-    // 좌석 앞(바라보는 방향)에 책상이 있으면 그만큼 당기고, 없으면(맨 의자) 거의 제자리에 둔다
+    // 좌석 앞(바라보는 방향)에 책상이나 회의탁자가 있으면 그만큼 당기고, 없으면(맨 의자) 거의 제자리에 둔다
     function seatPullFor(x, y, rot) {
       const d = DIR_DELTAS[rot % 4];
       const front = state.items.get(keyOf(x + d.dx, y + d.dy));
-      return (front && front.type === 'desk') ? FURN.seatPull : FURN.seatPullLone;
+      return (front && (front.type === 'desk' || front.type === 'meeting_table')) ? FURN.seatPull : FURN.seatPullLone;
     }
 
     function drawDesk(cx, cy, s, rot, variant = 0) {
@@ -1132,6 +1235,125 @@
       const h = (horizontal ? TILE_H * 0.22 : TILE_H * 0.9) * s;
       const baseY = cy + (horizontal ? TILE_H * 0.38 : TILE_H * 0.05) * s;
       drawIsoBox(cx, baseY, w, h, 20 * s, '#cbd5e1', '#94a3b8', '#64748b', '#334155');
+    }
+
+    function drawIsoGridBox(cx, cy, s, u0, v0, u1, v1, z0, z1, topCol, leftCol, rightCol, strokeCol = '#222633') {
+      const pt = (u, v, z) => ({
+        x: cx + (u - v) * (TILE_W / 2) * s,
+        y: cy + (u + v) * (TILE_H / 2) * s - z * s
+      });
+      const tA = pt(u0, v0, z1), tB = pt(u1, v0, z1), tC = pt(u1, v1, z1), tD = pt(u0, v1, z1);
+      const bB = pt(u1, v0, z0), bC = pt(u1, v1, z0), bD = pt(u0, v1, z0);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = strokeCol;
+      // Top
+      ctx.beginPath();
+      ctx.moveTo(tA.x, tA.y); ctx.lineTo(tB.x, tB.y); ctx.lineTo(tC.x, tC.y); ctx.lineTo(tD.x, tD.y);
+      ctx.closePath();
+      ctx.fillStyle = topCol; ctx.fill(); ctx.stroke();
+      // Left (u0..u1 at v1)
+      ctx.beginPath();
+      ctx.moveTo(tD.x, tD.y); ctx.lineTo(tC.x, tC.y); ctx.lineTo(bC.x, bC.y); ctx.lineTo(bD.x, bD.y);
+      ctx.closePath();
+      ctx.fillStyle = leftCol; ctx.fill(); ctx.stroke();
+      // Right (v0..v1 at u1)
+      ctx.beginPath();
+      ctx.moveTo(tC.x, tC.y); ctx.lineTo(tB.x, tB.y); ctx.lineTo(bB.x, bB.y); ctx.lineTo(bC.x, bC.y);
+      ctx.closePath();
+      ctx.fillStyle = rightCol; ctx.fill(); ctx.stroke();
+    }
+
+    function drawSofa(cx, cy, s, rot, variant = 0) {
+      const palettes = [
+        { top: '#e07a5f', left: '#c85a40', right: '#a84731', back: '#b84f36' }, // 테라코타 코랄
+        { top: '#4ea898', left: '#3c8c7e', right: '#2f7266', back: '#347d70' }, // 세이지 민트
+        { top: '#e5dcc8', left: '#cfc4ad', right: '#b8ab92', back: '#c4b89e' }  // 크림 베이지
+      ];
+      const pal = palettes[(variant || 0) % palettes.length];
+      drawIsoDiamond(cx, cy + TILE_H * 0.08 * s, TILE_W * 0.86 * s, TILE_H * 0.86 * s, 'rgba(0,0,0,0.2)');
+      // 좌석 쿠션
+      drawIsoGridBox(cx, cy, s, 0.08, 0.08, 0.92, 0.92, 0, 8, pal.top, pal.left, pal.right, '#292524');
+      // 등받이 (rot 방향에 따라 정확한 타일 모서리에 밀착)
+      const r = ((rot % 4) + 4) % 4;
+      if (r === 0) drawIsoGridBox(cx, cy, s, 0.08, 0.08, 0.30, 0.92, 8, 18, pal.top, pal.back, pal.right, '#292524');
+      else if (r === 1) drawIsoGridBox(cx, cy, s, 0.08, 0.08, 0.92, 0.30, 8, 18, pal.top, pal.back, pal.right, '#292524');
+      else if (r === 2) drawIsoGridBox(cx, cy, s, 0.70, 0.08, 0.92, 0.92, 8, 18, pal.top, pal.back, pal.right, '#292524');
+      else drawIsoGridBox(cx, cy, s, 0.08, 0.70, 0.92, 0.92, 8, 18, pal.top, pal.back, pal.right, '#292524');
+    }
+
+    function drawCoffeeTable(cx, cy, s, variant = 0) {
+      const w = TILE_W * 0.68 * s;
+      const h = TILE_H * 0.68 * s;
+      const baseY = cy + TILE_H * 0.16 * s;
+      drawIsoDiamond(cx, baseY + 2 * s, w, h, 'rgba(0,0,0,0.18)');
+      const topCol = variant % 2 === 0 ? '#d6b384' : '#e2e8f0';
+      const leftCol = variant % 2 === 0 ? '#b68f5c' : '#cbd5e1';
+      const rightCol = variant % 2 === 0 ? '#967245' : '#94a3b8';
+      drawIsoBox(cx, baseY, w, h, 6 * s, topCol, leftCol, rightCol, '#334155');
+      // 위 머그컵과 잡지
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(cx - 5 * s, baseY - 6 * s, 3.5 * s, 4 * s);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(cx - 4.5 * s, baseY - 6.5 * s, 2.5 * s, 1.5 * s);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(cx + 2 * s, baseY - 4 * s, 5 * s, 3 * s);
+    }
+
+    function drawCoffeeMachine(cx, cy, s, rot) {
+      const w = TILE_W * 0.72 * s;
+      const h = TILE_H * 0.72 * s;
+      const baseY = cy + TILE_H * 0.14 * s;
+      drawIsoDiamond(cx, baseY + 2 * s, w, h, 'rgba(0,0,0,0.2)');
+      // 하단 카페 카운터
+      drawIsoBox(cx, baseY, w, h, 14 * s, '#d6b384', '#78350f', '#5c280a', '#292524');
+      // 에스프레소 머신 본체
+      drawIsoBox(cx, baseY - 14 * s, w * 0.56, h * 0.56, 12 * s, '#cbd5e1', '#64748b', '#475569', '#1e293b');
+      // 전원 LED & 김 오르는 애니메이션
+      const t = (state.animTime || 0);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(cx - 2 * s, baseY - 22 * s, 2 * s, 2 * s);
+      const puff = (t * 1.4) % 1;
+      ctx.save();
+      ctx.globalAlpha = 0.75 * (1 - puff);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(cx + 1 * s, baseY - (27 + puff * 8) * s, 3 * s, 3 * s);
+      ctx.fillRect(cx + 3 * s, baseY - (30 + puff * 8) * s, 2 * s, 2 * s);
+      ctx.restore();
+    }
+
+    function drawMeetingTable(cx, cy, s, rot, variant = 0) {
+      const w = TILE_W * 0.94 * s;
+      const h = TILE_H * 0.94 * s;
+      const baseY = cy + TILE_H * 0.03 * s;
+      drawIsoDiamond(cx, baseY + 2 * s, w, h, 'rgba(0,0,0,0.18)');
+      const topCol = variant % 2 === 0 ? '#e2e8f0' : '#d6b384';
+      const leftCol = variant % 2 === 0 ? '#cbd5e1' : '#b68f5c';
+      const rightCol = variant % 2 === 0 ? '#94a3b8' : '#967245';
+      drawIsoBox(cx, baseY, w, h, 11 * s, topCol, leftCol, rightCol, '#334155');
+      // 중앙 회의용 노트북/자료 포인트
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(cx - 4 * s, baseY - 10 * s, 8 * s, 4 * s);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(cx - 3 * s, baseY - 14 * s, 6 * s, 4 * s);
+    }
+
+    function drawWhiteboard(cx, cy, s, rot) {
+      const horizontal = (rot % 2 === 0);
+      drawIsoDiamond(cx, cy + TILE_H * 0.1 * s, TILE_W * 0.8 * s, TILE_H * 0.8 * s, 'rgba(0,0,0,0.16)');
+      if (horizontal) {
+        drawIsoGridBox(cx, cy, s, 0.42, 0.08, 0.58, 0.92, 0, 4, '#94a3b8', '#64748b', '#475569', '#1e293b');
+        drawIsoGridBox(cx, cy, s, 0.44, 0.08, 0.56, 0.92, 4, 28, '#f8fafc', '#e2e8f0', '#cbd5e1', '#334155');
+      } else {
+        drawIsoGridBox(cx, cy, s, 0.08, 0.42, 0.92, 0.58, 0, 4, '#94a3b8', '#64748b', '#475569', '#1e293b');
+        drawIsoGridBox(cx, cy, s, 0.08, 0.44, 0.92, 0.56, 4, 28, '#f8fafc', '#e2e8f0', '#cbd5e1', '#334155');
+      }
+      // 포스트잇 / 그래프 장식
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(cx - 4 * s, cy - 11 * s, 3.5 * s, 3.5 * s);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(cx + 1 * s, cy - 9 * s, 3.5 * s, 3.5 * s);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(cx - 3 * s, cy - 5 * s, 7 * s, 2 * s);
     }
 
     // [착석 통합] 의자+사람 한 장짜리 스프라이트. 의자 빈 스프라이트는 이때 숨긴다.
@@ -1541,6 +1763,11 @@
           }
           else if (it.type === 'plant') drawPlant(p.x, p.y, s);
           else if (it.type === 'partition') drawPartition(p.x, p.y, s, it.rot);
+          else if (it.type === 'sofa') drawSofa(p.x, p.y, s, it.rot, it.variant);
+          else if (it.type === 'coffee_table') drawCoffeeTable(p.x, p.y, s, it.variant);
+          else if (it.type === 'coffee_machine') drawCoffeeMachine(p.x, p.y, s, it.rot);
+          else if (it.type === 'meeting_table') drawMeetingTable(p.x, p.y, s, it.rot, it.variant);
+          else if (it.type === 'whiteboard') drawWhiteboard(p.x, p.y, s, it.rot);
         } else {
           drawChibiAgent(r.data, s);
         }
@@ -1550,7 +1777,7 @@
       if (state.hoverTile && state.tool !== 'pan') {
         const { x, y } = state.hoverTile;
         if (inBounds(x, y)) {
-          if (state.tool === 'cluster8') {
+          if (state.tool === 'cluster8' || state.tool === 'lounge4' || state.tool === 'meeting4') {
             let valid = true;
             for (let dy = 0; dy < 4; dy++) {
               for (let dx = 0; dx < 4; dx++) {
@@ -1594,6 +1821,11 @@
             else if (state.tool === 'chair') drawChair(p.x, p.y, s, state.rot, state.variant, seatPullFor(x, y, state.rot) - FURN.chairBackBias);
             else if (state.tool === 'plant') drawPlant(p.x, p.y, s);
             else if (state.tool === 'partition') drawPartition(p.x, p.y, s, state.rot);
+            else if (state.tool === 'sofa') drawSofa(p.x, p.y, s, state.rot, state.variant);
+            else if (state.tool === 'coffee_table') drawCoffeeTable(p.x, p.y, s, state.variant);
+            else if (state.tool === 'coffee_machine') drawCoffeeMachine(p.x, p.y, s, state.rot);
+            else if (state.tool === 'meeting_table') drawMeetingTable(p.x, p.y, s, state.rot, state.variant);
+            else if (state.tool === 'whiteboard') drawWhiteboard(p.x, p.y, s, state.rot);
             else if (state.tool === 'computer') drawDeskComputer(p.x, p.y, s, state.rot);
             else if (state.tool === 'notebook') drawDeskNotebook(p.x, p.y, s, state.rot);
             else if (state.tool === 'deskplant') drawDeskPlant(p.x, p.y, s);
@@ -1682,6 +1914,28 @@
         return;
       }
 
+      if (state.tool === 'lounge4') {
+        if (placeLoungeAt(gx, gy, 2)) {
+          playTone(520, 0.08);
+          updateStats();
+          saveToLocal();
+        } else {
+          showToast('가장자리 공간이 부족해 휴게존을 놓을 수 없어요');
+        }
+        return;
+      }
+
+      if (state.tool === 'meeting4') {
+        if (placeMeetingRoomAt(gx, gy, 3)) {
+          playTone(520, 0.08);
+          updateStats();
+          saveToLocal();
+        } else {
+          showToast('가장자리 공간이 부족해 회의실을 놓을 수 없어요');
+        }
+        return;
+      }
+
       if (state.tool === 'workstation') {
         const d = DIR_DELTAS[state.rot];
         const cx = gx + d.dx;
@@ -1700,12 +1954,12 @@
         return;
       }
 
-      if (['desk', 'chair', 'plant', 'partition'].includes(state.tool)) {
+      if (['desk', 'chair', 'plant', 'partition', 'sofa', 'coffee_table', 'coffee_machine', 'meeting_table', 'whiteboard'].includes(state.tool)) {
         const it = { x: gx, y: gy, type: state.tool, rot: state.rot, variant: state.variant };
         state.items.set(k, it);
         // [규칙 1·2] 책상·의자는 서로를 향해 스냅한다
         if (state.tool === 'chair') faceChairToDesk(it);
-        else if (state.tool === 'desk') faceDeskToChair(it);
+        else if (state.tool === 'desk' || state.tool === 'meeting_table') faceDeskToChair(it);
         playTone(440, 0.05);
         updateStats();
         saveToLocal();
@@ -1942,7 +2196,7 @@
       const loaded = loadFromLocal();
       loadAssetPack();
       if (!loaded) {
-        // Showcase 3 desk & chair variants + desk props on initial load (user can click '비우기' anytime)
+        // Showcase 3 desk & chair variants + Lounge + Meeting Room on initial load
         for (let i = 0; i < 3; i++) {
           const dx = 9 + i * 2;
           // 의자는 책상 앞(-y) 칸에서 책상(+y)을 바라본다 → 책상 전면은 -y(dir 3)
@@ -1951,7 +2205,9 @@
           const pTypes = ['computer', 'notebook', 'deskplant'];
           state.deskProps.set(keyOf(dx, 10), { x: dx, y: 10, type: pTypes[i], rot: 3 });
         }
-        syncAgentsCount(5);
+        placeLoungeAt(3, 9, 2);
+        placeMeetingRoomAt(16, 9, 3);
+        syncAgentsCount(8);
       }
       setActiveTool('desk');
       requestAnimationFrame(loop);
