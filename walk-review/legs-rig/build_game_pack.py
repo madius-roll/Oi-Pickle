@@ -27,6 +27,11 @@ pack = {'gemini': {
     'walk': [[load(f'{v}_{i}.png', m) for i in range(8)] for v, m in DIRS],
     'stand': [load(f'{v}_stand.png', m) for v, m in DIRS],
 }}
+# 앉은 그림 (../sit-rig/make_sit.py). 대기·작업·필기 모두 같은 그림을 쓴다
+SIT = HERE.parent / 'sit-rig' / 'out'
+if (SIT / 'front_sit.png').exists():
+    pack['gemini']['sit'] = [enc(ImageOps.mirror(im) if m else im)
+                             for v, m in DIRS for im in [Image.open(SIT / f'{v}_sit.png').convert('RGBA')]]
 line = '    const WALK8_PACK = ' + json.dumps(pack, separators=(',', ':')) + ';\n'
 (OUT / 'walk8_pack.js').write_text(line, encoding='utf-8')
 print('bytes', len(line))
