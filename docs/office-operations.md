@@ -729,6 +729,8 @@ Get-Item -LiteralPath '.\runtime\pixel.html' | Select-Object Name,Length
 
 **GitHub 실행판.** Windows의 독립 작업 폴더와 Edge에서 실제 Qwen 의뢰 3건을 완료했다. 첫 업무 중 두 번째가 대기열에 들어왔고, 등록 순서대로 처리됐다. 세 번째의 같은 접수 번호를 다시 보내도 실행은 한 번이었으며, 서버 재시작 후 결과를 복원했다. 테스트 중 외부 브라우저 요청은 0건이었다. [9](#ref-9)
 
+**다섯 직원 실행판.** 기본 실행 경로는 Qwen의 로컬 작업과 GPT·Claude·Gemini·피클의 앱 인계다. Qwen은 실제 모델 응답으로 검증했다. 다른 앱의 결과는 운영자가 업무에 붙여 넣는다. GPT·Claude CLI는 설정할 수 있으며, 실제 구독 사용 검증과 NAS·휴대폰 실장 상태는 [인수인계](../HANDOFF.md)를 따른다. [9](#ref-9)[10](#ref-10)[15](#ref-15)[32](#ref-32)
+
 <a id="chapter-9b"></a>
 
 ## 9B. DS225+에 대기열을 두고 PC와 휴대폰 연결하기

@@ -12,12 +12,15 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from prepare import HERE, UPSTREAM, prepare, verify
+from subscriptions import SubscriptionUnavailable, enabled_adapters, subscription_result
 
 ADDRESS = ("127.0.0.1", 17861)
 ORIGIN = "http://127.0.0.1:17861"
 MODEL = "qwen3.5:4b"
 OLLAMA = "http://127.0.0.1:11434/api/generate"
 QUEUE_LIMIT = 20
+STAFF = {"qwen": "Qwen", "gpt": "GPT", "claude": "Claude", "gemini": "Gemini", "pickle": "피클"}
+HANDOFF = ("handoff_pending", "handoff_sent")
 
 
 class LocalOnly(HTTPRedirectHandler):
@@ -78,6 +81,7 @@ class Office:
         self.revision = 0
         self.db = sqlite3.connect(UPSTREAM.parent / "office.sqlite3", check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.subscriptions = enabled_adapters()
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS jobs(
                 id INTEGER PRIMARY KEY, prompt TEXT NOT NULL, state TEXT NOT NULL,
@@ -92,8 +96,16 @@ class Office:
             );
         """)
         with self.db:
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
+            if "agent" not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN agent TEXT NOT NULL DEFAULT 'qwen'")
             for row in self.db.execute("SELECT id FROM jobs WHERE state='working'").fetchall():
                 self.finish(row["id"], "error", "실행 중 서버가 종료되었습니다. 원하면 새로 접수하세요.")
+
+    def route(self, agent):
+        if agent == "qwen":
+            return "local"
+        return "subscription" if agent in self.subscriptions else "manual"
 
     def record(self, job_id, state):
         self.db.execute("INSERT INTO events(job_id,state,time) VALUES(?,?,?)", (job_id, state, stamp()))
@@ -102,27 +114,49 @@ class Office:
         self.revision += 1
         self.changed.notify_all()
 
-    def submit(self, prompt, request_id):
+    def submit(self, prompt, request_id, agent="qwen"):
         with self.changed, self.db:
             old = self.db.execute(
-                "SELECT jobs.id, jobs.prompt FROM submissions JOIN jobs ON jobs.id=submissions.job_id WHERE request_id=?",
+                "SELECT jobs.id, jobs.prompt, jobs.agent FROM submissions JOIN jobs ON jobs.id=submissions.job_id WHERE request_id=?",
                 (request_id,),
             ).fetchone()
             if old:
-                if old["prompt"] != prompt:
+                if old["prompt"] != prompt or old["agent"] != agent:
                     raise ValueError("같은 접수 번호로 다른 업무를 등록할 수 없습니다.")
                 return old["id"]
-            count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','working')").fetchone()[0]
+            manual = self.route(agent) == "manual"
+            states = HANDOFF if manual else ("queued", "working")
+            count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state IN (?,?)", states).fetchone()[0]
             if count >= QUEUE_LIMIT:
                 return None
+            state = "handoff_pending" if manual else "queued"
+            detail = "앱에 지시를 전달해 주세요." if manual else "순서 대기"
             key = self.db.execute(
-                "INSERT INTO jobs(prompt,state,detail,model,updated) VALUES(?,'queued','순서 대기',?,?)",
-                (prompt, MODEL, stamp())
+                "INSERT INTO jobs(prompt,state,detail,model,updated,agent) VALUES(?,?,?,?,?,?)",
+                (prompt, state, detail, MODEL if agent == "qwen" else STAFF[agent], stamp(), agent)
             ).lastrowid
             self.db.execute("INSERT INTO submissions(request_id,job_id) VALUES(?,?)", (request_id, key))
-            self.record(key, "queued")
+            self.record(key, state)
             self.publish()
             return key
+
+    def handoff(self, job_id, action, answer):
+        with self.changed, self.db:
+            job = self.db.execute("SELECT state,answer FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not job:
+                return False
+            if action == "sent" and job["state"] == "handoff_sent":
+                return True
+            if action == "return" and job["state"] == "returned":
+                return job["answer"] == answer
+            if action == "sent" and job["state"] == "handoff_pending":
+                self.finish(job_id, "handoff_sent", "운영자가 앱 전달을 확인했습니다.")
+            elif action == "return" and job["state"] == "handoff_sent":
+                self.finish(job_id, "returned", "운영자가 회신을 등록했습니다.", answer)
+            else:
+                return False
+            self.publish()
+            return True
 
     def finish(self, job_id, state, detail, answer="", inputs=None, outputs=None):
         self.db.execute(
@@ -133,21 +167,39 @@ class Office:
 
     def snapshot(self):
         active = self.db.execute("""
-            SELECT id,state,detail FROM jobs WHERE state IN ('working','queued')
+            SELECT id,state,detail,agent FROM jobs WHERE state IN ('working','queued')
             ORDER BY CASE state WHEN 'working' THEN 0 ELSE 1 END, id LIMIT 1
         """).fetchone()
         last = self.db.execute("""
-            SELECT id,state,detail,answer,input_tokens,output_tokens
-            FROM jobs WHERE state NOT IN ('working','queued') ORDER BY id DESC LIMIT 1
+            SELECT id,state,detail,answer,input_tokens,output_tokens,agent
+            FROM jobs WHERE state IN ('done','partial','error','returned')
+            ORDER BY (SELECT MAX(number) FROM events WHERE job_id=jobs.id) DESC LIMIT 1
         """).fetchone()
         count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0]
         current = active or last
+        staff = {}
+        for agent, name in STAFF.items():
+            job = self.db.execute("""
+                SELECT id,state FROM jobs WHERE agent=?
+                ORDER BY CASE state
+                    WHEN 'working' THEN 0 WHEN 'queued' THEN 1
+                    WHEN 'handoff_sent' THEN 2 WHEN 'handoff_pending' THEN 2 ELSE 3
+                END, id DESC LIMIT 1
+            """, (agent,)).fetchone()
+            staff[agent] = {"name": name, "route": self.route(agent),
+                            "state": job["state"] if job else "idle", "id": job["id"] if job else None}
+        handoffs = self.db.execute("""
+            SELECT id,agent,state,prompt,detail FROM jobs
+            WHERE state IN ('handoff_pending','handoff_sent') ORDER BY id
+        """).fetchall()
         return {
             "id": current["id"] if current else None,
             "state": current["state"] if current else "idle",
             "detail": current["detail"] if current else "업무를 입력하세요",
             "queued": count,
             "last_result": dict(last) if last else None,
+            "staff": staff,
+            "handoffs": [dict(job) for job in handoffs],
         }
 
     def history(self):
@@ -155,7 +207,7 @@ class Office:
             rows = self.db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 20").fetchall()
         items = []
         for row in rows:
-            fields = [row["updated"], row["state"], row["detail"], row["prompt"], row["answer"]]
+            fields = [STAFF[row["agent"]], row["updated"], row["state"], row["detail"], row["prompt"], row["answer"]]
             items.append(f"<h2>#{row['id']}</h2><pre>" + html.escape("\n".join(fields)) + "</pre>")
         return ("<!doctype html><html lang='ko'><meta charset='utf-8'><title>작업 기록</title>"
                 "<style>body{font:16px/1.6 system-ui;max-width:70ch;margin:2em auto;padding:1em}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style>"
@@ -165,29 +217,44 @@ class Office:
         while True:
             with self.changed:
                 row = self.changed.wait_for(lambda: self.db.execute(
-                    "SELECT id,prompt FROM jobs WHERE state='queued' ORDER BY id LIMIT 1").fetchone())
+                    "SELECT id,prompt,agent FROM jobs WHERE state='queued' ORDER BY id LIMIT 1").fetchone())
+                route = self.route(row["agent"])
                 with self.db:
-                    self.finish(row["id"], "working", "로컬 모델 요청 중")
+                    state = "handoff_pending" if route == "manual" else "working"
+                    detail = {"local": "로컬 모델 요청 중", "subscription": "공식 CLI 실행 중",
+                              "manual": "구독 실행이 꺼져 있어 앱 인계를 기다립니다."}[route]
+                    self.finish(row["id"], state, detail)
                 self.publish()
-            try:
-                payload = {"model": MODEL, "prompt": row["prompt"], "stream": False, "think": False,
-                           "options": {"num_ctx": 4096, "num_predict": 384}}
-                request = Request(OLLAMA, data=as_json(payload), headers={"Content-Type": "application/json"})
-                with LOCAL.open(request, timeout=240) as reply:
-                    result = json.load(reply)
-                answer = result.get("response", "").strip()
-                if not answer or not result.get("done"):
-                    raise ValueError("빈 응답 또는 미완료")
-                partial = result.get("done_reason") == "length"
-                values = ("partial" if partial else "done", "출력 상한 도달" if partial else "결과 저장",
-                          answer, result.get("prompt_eval_count"), result.get("eval_count"))
-            except HTTPError as error:
-                values = ("error", f"Ollama HTTP {error.code} · ollama list에서 모델과 버전을 확인하세요.")
-            except (OSError, URLError, ValueError, KeyError) as error:
-                values = ("error", f"Ollama 응답 확인 필요 ({type(error).__name__}) · 서비스와 모델을 확인하세요.")
+            if route == "manual":
+                continue
+            if route == "subscription":
+                try:
+                    values = ("done", "공식 CLI 응답 저장", subscription_result(row["agent"], row["prompt"]))
+                except SubscriptionUnavailable as error:
+                    values = ("handoff_pending", str(error))
+            else:
+                values = self.local_result(row["prompt"])
             with self.changed, self.db:
                 self.finish(row["id"], *values)
                 self.publish()
+
+    def local_result(self, prompt):
+        try:
+            payload = {"model": MODEL, "prompt": prompt, "stream": False, "think": False,
+                       "options": {"num_ctx": 4096, "num_predict": 384}}
+            request = Request(OLLAMA, data=as_json(payload), headers={"Content-Type": "application/json"})
+            with LOCAL.open(request, timeout=240) as reply:
+                result = json.load(reply)
+            answer = result.get("response", "").strip()
+            if not answer or not result.get("done"):
+                raise ValueError("빈 응답 또는 미완료")
+            partial = result.get("done_reason") == "length"
+            return ("partial" if partial else "done", "출력 상한 도달" if partial else "결과 저장",
+                    answer, result.get("prompt_eval_count"), result.get("eval_count"))
+        except HTTPError as error:
+            return ("error", f"Ollama HTTP {error.code} · ollama list에서 모델과 버전을 확인하세요.")
+        except (OSError, URLError, ValueError, KeyError, AttributeError) as error:
+            return ("error", f"Ollama 응답 확인 필요 ({type(error).__name__}) · 서비스와 모델을 확인하세요.")
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -245,21 +312,32 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not (self.allowed_host() and self.headers.get("Origin") == ORIGIN and self.headers.get("X-Office-Request") == "1"):
             return self.reply(403, {"detail": "사무실 화면에서 접수하세요."})
-        if self.path != "/jobs":
+        if self.path not in {"/jobs", "/handoff"}:
             return self.reply(404, {"detail": "경로 없음"})
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 8192 or self.headers.get_content_type() != "application/json":
+            maximum = 64000 if self.path == "/handoff" else 8192
+            if not 0 < size <= maximum or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
+            if self.path == "/handoff":
+                job_id, action = data["id"], data["action"]
+                answer = data.get("answer", "").strip()
+                if (type(job_id) is not int or not 0 < job_id < 2**63 or action not in {"sent", "return"}
+                        or len(answer) > 12000 or (action == "return" and not answer)):
+                    raise ValueError()
+                if not self.server.office.handoff(job_id, action, answer):
+                    return self.reply(409, {"detail": "업무의 최신 인계 상태를 확인해 주세요."})
+                return self.reply(200, {"id": job_id})
             prompt = data["prompt"].strip()
             request_id = str(uuid.UUID(data["request_id"]))
-            if not 0 < len(prompt) <= 1200:
+            agent = data.get("agent", "qwen")
+            if not 0 < len(prompt) <= 1200 or agent not in STAFF:
                 raise ValueError()
         except (TypeError, AttributeError, KeyError, ValueError):
             return self.reply(400, {"detail": "업무 길이(1~1,200자)와 접수 번호를 확인하세요."})
         try:
-            key = self.server.office.submit(prompt, request_id)
+            key = self.server.office.submit(prompt, request_id, agent)
         except ValueError as error:
             return self.reply(409, {"detail": str(error)})
         if key is None:
@@ -270,7 +348,12 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--open", action="store_true", help="open the workroom in the default browser")
+    parser.add_argument("--port", type=int, default=ADDRESS[1], help="local port (default: 17861)")
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
+    ADDRESS = (ADDRESS[0], args.port)
+    ORIGIN = f"http://{ADDRESS[0]}:{args.port}"
     prepare()
     frontend = page()
     with LocalServer(ADDRESS, Handler) as server:

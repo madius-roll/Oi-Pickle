@@ -1,13 +1,24 @@
-<section id="live-panel" aria-label="로컬 Qwen 작업실">
-  <div class="heading"><h1>Qwen 작업실</h1><span>로컬 · Qwen3.5 4B</span></div>
+<section id="live-panel" aria-label="AI 사무실">
+  <div class="heading"><h1>AI 사무실</h1></div>
+  <ul id="staff-status" aria-label="직원 상태"></ul>
   <p id="job-state" role="status">연결 확인 중</p>
   <p id="queue-size">대기열 확인 중</p>
-  <form id="live-form"><label for="job-prompt">업무 지시</label>
+  <form id="live-form">
+    <label for="job-agent">담당 직원</label>
+    <select id="job-agent">
+      <option value="qwen">Qwen</option><option value="gpt">GPT</option><option value="claude">Claude</option>
+      <option value="gemini">Gemini</option><option value="pickle">피클</option>
+    </select>
+    <label for="job-prompt">업무 지시</label>
     <textarea id="job-prompt" rows="3" required maxlength="1200" placeholder="예: 블로그 초안에서 확인할 항목 3개를 정리해 줘."></textarea>
     <button id="send-job" disabled>작업 보내기</button>
     <a href="/history" target="_blank" rel="noopener">최근 20건 기록</a>
   </form>
   <p id="job-notice" role="status"></p>
+  <section id="handoff-panel" hidden aria-labelledby="handoff-title">
+    <h2 id="handoff-title">앱 인계</h2>
+    <div id="handoffs"></div>
+  </section>
   <section id="result-panel" hidden aria-labelledby="result-title">
     <h2 id="result-title"></h2>
     <div id="job-answer"></div><small id="job-tokens"></small>
