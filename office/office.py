@@ -26,6 +26,8 @@ SESSION_LIMIT = 10
 INSTRUCTION_LIMIT = 4000
 UUID_TEXT = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LINK_HOSTS = ("https://claude.ai/", "https://chatgpt.com/", "https://gemini.google.com/")
+PICKLE_TAG = "[to.Oi-Pickle]"  # 피클은 이 말머리가 제목에 있는 메일을 보고 일을 이행한다
+EMAIL_TEXT = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
 HIRE_WORDS = ("만들어", "뽑아", "채용", "추가해", "출근시", "고용", "생성해")
 FIRE_WORDS = ("퇴근시", "해고", "내보내", "닫아", "없애")
 # 관리자가 말에서 담당 AI를 고를 때 보는 낱말. 모델을 부르지 않는 규칙 판정이라 토큰이 들지 않는다.
@@ -55,6 +57,16 @@ def manager_pack():
             raise ValueError("관리자 아바타 팩 형식이 다릅니다: " + pose)
     clean = {pose: pack[pose] for pose in MANAGER_POSES}
     return "    const MANAGER_PACK = " + json.dumps(clean, separators=(",", ":")) + ";\n"
+
+
+def pickle_mail():
+    """Where Pickle's instruction mails go. Kept in office/private/ (ignored by Git) so the address stays out of the repo."""
+    path = HERE / "private" / "pickle_mail.txt"
+    try:
+        address = path.read_text("utf-8").strip().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return ""
+    return address if EMAIL_TEXT.match(address) else ""
 
 
 def clean_extras(data):
@@ -310,7 +322,7 @@ class Office:
             if count >= QUEUE_LIMIT:
                 return None
             state = "handoff_pending" if manual else "queued"
-            detail = "앱에 지시를 전달해 주세요." if manual else "순서 대기"
+            detail = ("피클에게 메일로 지시를 전달해 주세요." if agent == "pickle" else "앱에 지시를 전달해 주세요.") if manual else "순서 대기"
             key = self.db.execute(
                 "INSERT INTO jobs(prompt,state,detail,model,updated,agent,session_id) VALUES(?,?,?,?,?,?,?)",
                 (prompt, state, detail, MODEL if agent == "qwen" else STAFF[agent], stamp(), agent, session_id)
@@ -400,6 +412,11 @@ class Office:
         resume = item.pop("resume")
         item["link"] = resume if resume.startswith("https://") else ""
         item["resume_cmd"] = ""
+        if item["agent"] == "pickle":
+            task = item["prompt"].split("[이번 업무]\n", 1)[-1]
+            title = " ".join(task.split())[:50]
+            item["mail_to"] = pickle_mail()
+            item["mail_subject"] = f"{PICKLE_TAG} {title}"
         if item["agent"] == "claude" and UUID_TEXT.match(resume):
             folder = session_directory(resume)
             if folder:

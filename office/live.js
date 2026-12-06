@@ -123,10 +123,33 @@ function handoffCard(job) {
       notice.textContent = '지시 문장을 선택해 직접 복사해 주세요.';
     }
   };
-  const app = addElement(card, 'a', job.link ? '기존 대화 열기' : job.agent === 'pickle' ? '피클 앱 안내' : '공식 앱 열기');
-  app.href = job.link || apps[job.agent];
-  app.target = '_blank';
-  app.rel = 'noopener noreferrer';
+  if (job.mail_subject) {
+    // 피클: 제목에 [to.Oi-Pickle]이 들어간 메일을 보내면 피클이 보고 이행한다. 작성창만 열고 보내기는 직접 누른다.
+    const query = 'to=' + encodeURIComponent(job.mail_to || '') + '&su=' + encodeURIComponent(job.mail_subject) +
+      '&body=' + encodeURIComponent(job.prompt);
+    if (job.mail_to) {
+      const gmail = addElement(card, 'a', '메일 작성창 열기');
+      gmail.href = 'https://mail.google.com/mail/?view=cm&fs=1&' + query;
+      gmail.target = '_blank';
+      gmail.rel = 'noopener noreferrer';
+    } else {
+      addElement(card, 'p', '받는 주소를 office/private/pickle_mail.txt에 적으면 메일 작성창이 열립니다.');
+    }
+    const subject = addElement(card, 'button', '제목 복사');
+    subject.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(job.mail_subject);
+        notice.textContent = '제목을 복사했습니다. 제목에 ' + '[to.Oi-Pickle]' + '이 있어야 피클이 봅니다.';
+      } catch {
+        notice.textContent = job.mail_subject;
+      }
+    };
+  } else {
+    const app = addElement(card, 'a', job.link ? '기존 대화 열기' : '공식 앱 열기');
+    app.href = job.link || apps[job.agent];
+    app.target = '_blank';
+    app.rel = 'noopener noreferrer';
+  }
   if (job.resume_cmd) {
     const resume = addElement(card, 'button', '이어쓰기 명령 복사');
     resume.onclick = async () => {
@@ -145,7 +168,7 @@ function handoffCard(job) {
     input.rows = 3;
     input.maxLength = 12000;
   }
-  const action = addElement(card, 'button', input ? '회신 등록' : '앱에 전달했어요');
+  const action = addElement(card, 'button', input ? '회신 등록' : job.agent === 'pickle' ? '메일 보냈어요' : '앱에 전달했어요');
   action.onclick = async () => {
     const answer = input?.value.trim();
     if (input && !answer) {
