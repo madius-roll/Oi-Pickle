@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from prepare import HERE, UPSTREAM, prepare, verify
-from subscriptions import SubscriptionUnavailable, enabled_adapters, subscription_result
+from subscriptions import SubscriptionUnavailable, enabled_adapters, session_directory, subscription_result
 
 ADDRESS = ("127.0.0.1", 17861)
 ORIGIN = "http://127.0.0.1:17861"
@@ -370,7 +370,7 @@ class Office:
                             "state": job["state"] if job else "idle", "id": job["id"] if job else None}
         handoffs = self.db.execute("""
             SELECT jobs.id,jobs.agent,jobs.state,jobs.prompt,jobs.detail,sessions.specialty,
-                   CASE WHEN sessions.resume LIKE 'https://%' THEN sessions.resume ELSE '' END AS link
+                   COALESCE(sessions.resume, '') AS resume
             FROM jobs LEFT JOIN sessions ON sessions.id=jobs.session_id
             WHERE jobs.state IN ('handoff_pending','handoff_sent') ORDER BY jobs.id
         """).fetchall()
@@ -390,8 +390,21 @@ class Office:
             "last_result": dict(last) if last else None,
             "staff": staff,
             "sessions": sessions,
-            "handoffs": [dict(job) for job in handoffs],
+            "handoffs": [self.handoff_item(job) for job in handoffs],
         }
+
+    @staticmethod
+    def handoff_item(row):
+        """Handoff card data. A conversation link opens in the app; a Claude Code session ID becomes a resume command."""
+        item = dict(row)
+        resume = item.pop("resume")
+        item["link"] = resume if resume.startswith("https://") else ""
+        item["resume_cmd"] = ""
+        if item["agent"] == "claude" and UUID_TEXT.match(resume):
+            folder = session_directory(resume)
+            if folder:
+                item["resume_cmd"] = f'cd "{folder}"; claude --resume {resume}'
+        return item
 
     def history(self):
         with self.changed:

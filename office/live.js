@@ -127,6 +127,17 @@ function handoffCard(job) {
   app.href = job.link || apps[job.agent];
   app.target = '_blank';
   app.rel = 'noopener noreferrer';
+  if (job.resume_cmd) {
+    const resume = addElement(card, 'button', '이어쓰기 명령 복사');
+    resume.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(job.resume_cmd);
+        notice.textContent = '터미널에 붙여 넣으면 기존 대화를 이어서 엽니다.';
+      } catch {
+        notice.textContent = job.resume_cmd;
+      }
+    };
+  }
   let input;
   if (job.state === 'handoff_sent') {
     const label = addElement(card, 'label', '앱에서 받은 회신');

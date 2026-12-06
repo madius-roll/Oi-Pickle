@@ -170,7 +170,7 @@ let managerErrand = null;
 function dispatchManager(response) {
   if (!privateView || !response || !response.agent) return;
   const line = response.action === 'hired' ? '새 직원이에요! 잘 부탁해요' :
-    response.action === 'fired' ? '수고했어요, 퇴근!' : '지시 전달이요!';
+    response.action === 'fired' ? '수고했어요, 퇴근!' : '이 일 부탁해요!';
   if (managerErrands.length < 4) managerErrands.push({agent: response.agent, sessionId: response.session_id ?? null, line});
 }
 
@@ -178,6 +178,21 @@ function errandTarget(errand) {
   const worker = state.agents.find(item => !item.isManager && item.agentId === errand.agent &&
     (item.sessionId ?? null) === errand.sessionId);
   return worker ? {x: worker.x + .9, y: worker.y} : null;
+}
+
+// 뚱이가 아직 지시를 전하러 오는 중이면 그 직원은 일어서서 기다린다. 도착하면 뚱이를 보며 듣는다.
+function sameWorker(errand, worker) {
+  return errand.agent === worker.agentId && (errand.sessionId ?? null) === (worker.sessionId ?? null);
+}
+
+function awaitingBriefing(worker) {
+  if (!privateView) return false;
+  if (managerErrand && managerErrand.phase !== 'back' && sameWorker(managerErrand, worker)) return true;
+  return managerErrands.some(errand => sameWorker(errand, worker));
+}
+
+function listeningTo(worker) {
+  return Boolean(managerErrand && managerErrand.phase === 'hand' && sameWorker(managerErrand, worker));
 }
 
 function directionOf(dx, dy) {
@@ -211,9 +226,10 @@ function moveManager(a, dt) {
     if (errand.phase === 'go' && stepManager(a, errand.goal, dt)) errand.phase = 'hand';
     else if (errand.phase === 'hand') {
       a.state = 'idle';
-      a.dir = 2;
+      const worker = state.agents.find(item => !item.isManager && sameWorker(errand, item));
+      a.dir = worker ? directionOf(worker.x - a.x, worker.y - a.y) : 2;
       errand.wait += dt;
-      if (errand.wait > 1.6) errand.phase = 'back';
+      if (errand.wait > 2.2) errand.phase = 'back';
     } else if (errand.phase === 'back' && stepManager(a, MANAGER_HOME, dt)) managerErrand = null;
     return;
   }
@@ -227,7 +243,17 @@ function moveLiveAgent(a, dt) {
   if (a.isManager) return moveManager(a, dt);
   const session = a.sessionId ? liveSessions.find(item => item.id === a.sessionId) : null;
   const status = privateView ? ((session || liveStaff[a.agentId])?.state || 'offline') : latestJob.state;
-  const working = status === 'working';
+  // 지시를 받은 직원은 책상에 앉아 처리한다. 앱으로 넘긴 일(전달 대기·회신 대기)도 앉아서 기다린다.
+  const active = privateView ? ['working', 'queued', 'handoff_pending', 'handoff_sent'].includes(status) : status === 'working';
+  const working = active && !awaitingBriefing(a);
+  if (privateView && listeningTo(a)) {
+    const boss = state.agents.find(item => item.isManager);
+    a.state = 'idle';
+    a.task = '지시 듣는 중';
+    a.chatText = '알겠습니다!';
+    if (boss) a.dir = directionOf(boss.x - a.x, boss.y - a.y);
+    return;
+  }
   const chairY = a.chairY ?? 9;
   const deskX = a.deskX ?? deskLayout[a.agentId];
   const target = chairY + (working ? .5 : -.5);

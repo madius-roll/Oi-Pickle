@@ -27,14 +27,20 @@ def executable(agent):
     return str(path) if path and path.is_file() else None
 
 
+_FOLDERS = {}
+
+
 def session_directory(session_id):
     """Find the folder a Claude Code conversation was started in (needed to continue it)."""
+    if session_id in _FOLDERS:
+        return _FOLDERS[session_id]
     for path in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
         try:
             with path.open(encoding="utf-8", errors="replace") as lines:
                 for _, line in zip(range(80), lines):
                     folder = json.loads(line).get("cwd")
                     if folder and Path(folder).is_dir():
+                        _FOLDERS[session_id] = folder
                         return folder
         except (OSError, ValueError, AttributeError):
             continue
