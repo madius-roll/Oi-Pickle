@@ -49,6 +49,12 @@
 py -3.13 .\office\build_manager_pack.py
 ```
 
+실제로 쓴 옵션: 뚱이 반바지가 초록이라 배경을 **파란색**으로 요청하고 `--key blue`로 지웠다. Gemini는 걷는 다리 포즈를 안정적으로 그리지 못해(소녀 얼굴이 섞이거나 다리가 꼬임) 걷기 프레임은 서기 그림을 기울이고 살짝 띄우는 `--waddle`로 만든다.
+
+```powershell
+py -3.13 .\office\build_manager_pack.py --key blue --waddle
+```
+
 서버를 다시 시작하면 관리자 자리에 반영된다. 기존 AI 시트(`assets/04_pickle_sheet_12poses.png` 등)와 같은 배치이므로 `--sheet`로 임시 시험도 된다.
 
 ## 3. GPT 대기 각도 근본 수정 (선택)
