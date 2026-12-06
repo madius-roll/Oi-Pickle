@@ -3,8 +3,31 @@
   <ul id="staff-status" aria-label="직원 상태"></ul>
   <p id="job-state" role="status">연결 확인 중</p>
   <p id="queue-size">대기열 확인 중</p>
+  <section id="manager-panel" aria-labelledby="manager-title">
+    <h2 id="manager-title">중앙 관리자 뚱이</h2>
+    <div id="manager-log" role="log" aria-live="polite"><p class="mgr">무엇을 도와드릴까요? 직원 이름이나 전문분야를 말하면 그 직원에게 맡겨요.</p></div>
+    <form id="manager-form">
+      <label for="manager-text">관리자에게 말하기</label>
+      <textarea id="manager-text" rows="2" required maxlength="1200" placeholder="예: 블로그 글 초안 써 줘 / 클로드한테 소방계획서 목차 검토시켜 줘"></textarea>
+      <button id="manager-send" disabled>보내기</button>
+    </form>
+  </section>
+  <section id="session-panel" aria-labelledby="session-title">
+    <h2 id="session-title">세션 직원</h2>
+    <ul id="session-list" aria-label="세션 직원 목록"></ul>
+    <form id="session-form">
+      <label for="session-agent">소속 AI</label>
+      <select id="session-agent">
+        <option value="qwen">Qwen</option><option value="gpt">GPT</option><option value="claude">Claude</option>
+        <option value="gemini">Gemini</option><option value="pickle">피클</option>
+      </select>
+      <label for="session-specialty">전문분야 (팻말에 표시)</label>
+      <input id="session-specialty" required maxlength="12" placeholder="예: 블로그, 쇼츠, 소방계획서">
+      <button id="session-make" disabled>직원 만들기</button>
+    </form>
+  </section>
   <form id="live-form">
-    <label for="job-agent">담당 직원</label>
+    <label for="job-agent">직접 지시할 직원</label>
     <select id="job-agent">
       <option value="qwen">Qwen</option><option value="gpt">GPT</option><option value="claude">Claude</option>
       <option value="gemini">Gemini</option><option value="pickle">피클</option>

@@ -21,6 +21,34 @@ OLLAMA = "http://127.0.0.1:11434/api/generate"
 QUEUE_LIMIT = 20
 STAFF = {"qwen": "Qwen", "gpt": "GPT", "claude": "Claude", "gemini": "Gemini", "pickle": "피클"}
 HANDOFF = ("handoff_pending", "handoff_sent")
+SESSION_LIMIT = 10
+# 관리자가 말에서 담당 AI를 고를 때 보는 낱말. 모델을 부르지 않는 규칙 판정이라 토큰이 들지 않는다.
+AGENT_WORDS = {
+    "qwen": ("qwen", "큐웬", "퀜"), "gpt": ("gpt", "지피티", "챗지피티", "chatgpt"),
+    "claude": ("claude", "클로드"), "gemini": ("gemini", "제미나이", "제미니"), "pickle": ("피클", "pickle"),
+}
+ORDER_SQL = """CASE state WHEN 'working' THEN 0 WHEN 'queued' THEN 1
+    WHEN 'handoff_sent' THEN 2 WHEN 'handoff_pending' THEN 2 ELSE 3 END"""
+MANAGER_POSES = ("stand", "walk1", "walk2", "sit_idle", "sit_work", "sit_write")
+
+
+def manager_pack():
+    """Embed the owner's private manager sprite pack if present; otherwise the page draws a placeholder.
+
+    The pack is produced by build_manager_pack.py into office/private/ (ignored by Git).
+    Only four data:image frames per pose are accepted so a bad file cannot inject script.
+    """
+    path = HERE / "private" / "manager_pack.json"
+    if not path.is_file():
+        return ""
+    pack = json.loads(path.read_text("utf-8"))
+    for pose in MANAGER_POSES:
+        frames = pack.get(pose)
+        if (not isinstance(frames, list) or len(frames) != 4 or
+                not all(isinstance(f, str) and f.startswith("data:image/webp;base64,") for f in frames)):
+            raise ValueError("관리자 아바타 팩 형식이 다릅니다: " + pose)
+    clean = {pose: pack[pose] for pose in MANAGER_POSES}
+    return "    const MANAGER_PACK = " + json.dumps(clean, separators=(",", ":")) + ";\n"
 
 
 class LocalOnly(HTTPRedirectHandler):
@@ -49,12 +77,13 @@ def page(read_only=False):
     else:
         panel = (HERE / "panel.html").read_text("utf-8")
     adapter = (HERE / ("monitor.js" if read_only else "live.js")).read_text("utf-8")
+    avatar = manager_pack() + (HERE / "avatar.js").read_text("utf-8")
     changes = {
         '  <script src="https://cdn.tailwindcss.com/3.4.17"></script>': "",
         "    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');": "",
         "</head>": "<style>" + (HERE / "view.css").read_text("utf-8") + "</style></head>",
         "</main>": "</main>" + panel,
-        "    let lastTime = performance.now();": (HERE / "avatar.js").read_text("utf-8") + "\n" + adapter + "\n    let lastTime = performance.now();",
+        "    let lastTime = performance.now();": avatar + "\n" + adapter + "\n    let lastTime = performance.now();",
         "      updateAgents(dt);": "      updateLiveAgent(dt);",
         "      const loaded = loadFromLocal();": "      const loaded = false;",
         "        syncAgentsCount(8);": "        installLiveDesk();",
@@ -94,11 +123,17 @@ class Office:
             CREATE TABLE IF NOT EXISTS submissions(
                 request_id TEXT PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES jobs(id)
             );
+            CREATE TABLE IF NOT EXISTS sessions(
+                id INTEGER PRIMARY KEY, agent TEXT NOT NULL, specialty TEXT NOT NULL,
+                created TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0
+            );
         """)
         with self.db:
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
             if "agent" not in columns:
                 self.db.execute("ALTER TABLE jobs ADD COLUMN agent TEXT NOT NULL DEFAULT 'qwen'")
+            if "session_id" not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN session_id INTEGER")
             for row in self.db.execute("SELECT id FROM jobs WHERE state='working'").fetchall():
                 self.finish(row["id"], "error", "실행 중 서버가 종료되었습니다. 원하면 새로 접수하세요.")
 
@@ -114,16 +149,76 @@ class Office:
         self.revision += 1
         self.changed.notify_all()
 
-    def submit(self, prompt, request_id, agent="qwen"):
+    def create_session(self, agent, specialty):
+        """Open a per-AI session employee. Returns its id, or None when the office is full."""
+        with self.changed, self.db:
+            same = self.db.execute("SELECT id FROM sessions WHERE agent=? AND specialty=? AND closed=0",
+                                   (agent, specialty)).fetchone()
+            if same:
+                return same["id"]
+            if self.db.execute("SELECT COUNT(*) FROM sessions WHERE closed=0").fetchone()[0] >= SESSION_LIMIT:
+                return None
+            key = self.db.execute("INSERT INTO sessions(agent,specialty,created) VALUES(?,?,?)",
+                                  (agent, specialty, stamp())).lastrowid
+            self.publish()
+            return key
+
+    def close_session(self, session_id):
+        with self.changed, self.db:
+            done = self.db.execute("UPDATE sessions SET closed=1 WHERE id=? AND closed=0", (session_id,)).rowcount
+            if done:
+                self.publish()
+            return bool(done)
+
+    def route_text(self, text):
+        """Rule-based dispatch for the manager: session specialty first, then an AI name, else local Qwen."""
+        lowered = text.lower()
+        with self.changed:
+            sessions = self.db.execute("SELECT id,agent,specialty FROM sessions WHERE closed=0").fetchall()
+        named = [s for s in sessions if s["specialty"].lower() in lowered]
+        if named:
+            # 전문분야가 가장 길게 일치하는 직원을 고른다. AI 이름도 함께 말했으면 그 직원을 먼저 본다.
+            named.sort(key=lambda s: (not any(w in lowered for w in AGENT_WORDS[s["agent"]]), -len(s["specialty"]), s["id"]))
+            pick = named[0]
+            return pick["agent"], pick["id"], f"{STAFF[pick['agent']]} · {pick['specialty']} 직원"
+        for agent, words in AGENT_WORDS.items():
+            if any(word in lowered for word in words):
+                return agent, None, STAFF[agent]
+        return "qwen", None, "Qwen"
+
+    def manager(self, text, request_id):
+        """Route a message typed to the central manager. The reply is a template, not a model call."""
+        with self.changed:
+            old = self.db.execute(
+                "SELECT jobs.id, jobs.agent, jobs.session_id, sessions.specialty FROM submissions "
+                "JOIN jobs ON jobs.id=submissions.job_id LEFT JOIN sessions ON sessions.id=jobs.session_id "
+                "WHERE request_id=?", (request_id,)).fetchone()
+        if old:
+            agent, session_id, key = old["agent"], old["session_id"], old["id"]
+            label = STAFF[agent] + (f" · {old['specialty']} 직원" if old["specialty"] else "")
+        else:
+            agent, session_id, label = self.route_text(text)
+            key = self.submit(text, request_id, agent, session_id)
+            if key is None:
+                return None
+        note = " 앱 인계 카드에서 전달을 확인해 주세요." if self.route(agent) == "manual" else ""
+        return {"id": key, "agent": agent, "session_id": session_id,
+                "reply": f"{label}에게 맡겼어요 (#{key}).{note}"}
+
+    def submit(self, prompt, request_id, agent="qwen", session_id=None):
         with self.changed, self.db:
             old = self.db.execute(
-                "SELECT jobs.id, jobs.prompt, jobs.agent FROM submissions JOIN jobs ON jobs.id=submissions.job_id WHERE request_id=?",
+                "SELECT jobs.id, jobs.prompt, jobs.agent, jobs.session_id FROM submissions JOIN jobs ON jobs.id=submissions.job_id WHERE request_id=?",
                 (request_id,),
             ).fetchone()
             if old:
-                if old["prompt"] != prompt or old["agent"] != agent:
+                if old["prompt"] != prompt or old["agent"] != agent or old["session_id"] != session_id:
                     raise ValueError("같은 접수 번호로 다른 업무를 등록할 수 없습니다.")
                 return old["id"]
+            if session_id is not None:
+                owner = self.db.execute("SELECT agent FROM sessions WHERE id=? AND closed=0", (session_id,)).fetchone()
+                if not owner or owner["agent"] != agent:
+                    raise ValueError("닫혔거나 없는 세션 직원입니다. 목록을 새로 확인하세요.")
             manual = self.route(agent) == "manual"
             states = HANDOFF if manual else ("queued", "working")
             count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state IN (?,?)", states).fetchone()[0]
@@ -132,8 +227,8 @@ class Office:
             state = "handoff_pending" if manual else "queued"
             detail = "앱에 지시를 전달해 주세요." if manual else "순서 대기"
             key = self.db.execute(
-                "INSERT INTO jobs(prompt,state,detail,model,updated,agent) VALUES(?,?,?,?,?,?)",
-                (prompt, state, detail, MODEL if agent == "qwen" else STAFF[agent], stamp(), agent)
+                "INSERT INTO jobs(prompt,state,detail,model,updated,agent,session_id) VALUES(?,?,?,?,?,?,?)",
+                (prompt, state, detail, MODEL if agent == "qwen" else STAFF[agent], stamp(), agent, session_id)
             ).lastrowid
             self.db.execute("INSERT INTO submissions(request_id,job_id) VALUES(?,?)", (request_id, key))
             self.record(key, state)
@@ -180,18 +275,25 @@ class Office:
         staff = {}
         for agent, name in STAFF.items():
             job = self.db.execute("""
-                SELECT id,state FROM jobs WHERE agent=?
+                SELECT id,state FROM jobs WHERE agent=? AND session_id IS NULL
                 ORDER BY CASE state
                     WHEN 'working' THEN 0 WHEN 'queued' THEN 1
                     WHEN 'handoff_sent' THEN 2 WHEN 'handoff_pending' THEN 2 ELSE 3
                 END, id DESC LIMIT 1
-            """, (agent,)).fetchone()
+            """, (agent,)).fetchone()  # 세션 직원의 일은 그 직원의 상태로만 보인다
             staff[agent] = {"name": name, "route": self.route(agent),
                             "state": job["state"] if job else "idle", "id": job["id"] if job else None}
         handoffs = self.db.execute("""
-            SELECT id,agent,state,prompt,detail FROM jobs
-            WHERE state IN ('handoff_pending','handoff_sent') ORDER BY id
+            SELECT jobs.id,jobs.agent,jobs.state,jobs.prompt,jobs.detail,sessions.specialty
+            FROM jobs LEFT JOIN sessions ON sessions.id=jobs.session_id
+            WHERE jobs.state IN ('handoff_pending','handoff_sent') ORDER BY jobs.id
         """).fetchall()
+        sessions = []
+        for row in self.db.execute("SELECT id,agent,specialty FROM sessions WHERE closed=0 ORDER BY id").fetchall():
+            job = self.db.execute(f"SELECT id,state FROM jobs WHERE session_id=? ORDER BY {ORDER_SQL}, id DESC LIMIT 1",
+                                  (row["id"],)).fetchone()
+            sessions.append({"id": row["id"], "agent": row["agent"], "specialty": row["specialty"],
+                             "state": job["state"] if job else "idle", "job": job["id"] if job else None})
         return {
             "id": current["id"] if current else None,
             "state": current["state"] if current else "idle",
@@ -199,15 +301,19 @@ class Office:
             "queued": count,
             "last_result": dict(last) if last else None,
             "staff": staff,
+            "sessions": sessions,
             "handoffs": [dict(job) for job in handoffs],
         }
 
     def history(self):
         with self.changed:
-            rows = self.db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 20").fetchall()
+            rows = self.db.execute("""
+                SELECT jobs.*, sessions.specialty FROM jobs LEFT JOIN sessions ON sessions.id=jobs.session_id
+                ORDER BY jobs.id DESC LIMIT 20""").fetchall()
         items = []
         for row in rows:
-            fields = [STAFF[row["agent"]], row["updated"], row["state"], row["detail"], row["prompt"], row["answer"]]
+            who = STAFF[row["agent"]] + (f" · {row['specialty']}" if row["specialty"] else "")
+            fields = [who, row["updated"], row["state"], row["detail"], row["prompt"], row["answer"]]
             items.append(f"<h2>#{row['id']}</h2><pre>" + html.escape("\n".join(fields)) + "</pre>")
         return ("<!doctype html><html lang='ko'><meta charset='utf-8'><title>작업 기록</title>"
                 "<style>body{font:16px/1.6 system-ui;max-width:70ch;margin:2em auto;padding:1em}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style>"
@@ -312,14 +418,42 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not (self.allowed_host() and self.headers.get("Origin") == ORIGIN and self.headers.get("X-Office-Request") == "1"):
             return self.reply(403, {"detail": "사무실 화면에서 접수하세요."})
-        if self.path not in {"/jobs", "/handoff"}:
+        if self.path not in {"/jobs", "/handoff", "/sessions", "/sessions/close", "/manager"}:
             return self.reply(404, {"detail": "경로 없음"})
+        office = self.server.office
+        session_id = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
             maximum = 64000 if self.path == "/handoff" else 8192
             if not 0 < size <= maximum or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
+            if self.path == "/sessions":
+                agent = data["agent"]
+                specialty = " ".join("".join(c for c in data["specialty"] if c.isprintable()).split())
+                if agent not in STAFF or not 0 < len(specialty) <= 12:
+                    raise ValueError()
+                created = office.create_session(agent, specialty)
+                if created is None:
+                    return self.reply(409, {"detail": f"세션 직원은 최대 {SESSION_LIMIT}명입니다. 한 명을 닫은 뒤 만드세요."})
+                return self.reply(201, {"id": created})
+            if self.path == "/sessions/close":
+                target = data["id"]
+                if type(target) is not int or not office.close_session(target):
+                    return self.reply(404, {"detail": "이미 닫혔거나 없는 세션 직원입니다."})
+                return self.reply(200, {"id": target})
+            if self.path == "/manager":
+                text = data["text"].strip()
+                request_id = str(uuid.UUID(data["request_id"]))
+                if not 0 < len(text) <= 1200:
+                    raise ValueError()
+                try:
+                    routed = office.manager(text, request_id)
+                except ValueError as error:
+                    return self.reply(409, {"detail": str(error)})
+                if routed is None:
+                    return self.reply(409, {"detail": f"대기열에 최대 {QUEUE_LIMIT}건이 있습니다. 일부가 끝난 뒤 다시 말씀하세요."})
+                return self.reply(202, routed)
             if self.path == "/handoff":
                 job_id, action = data["id"], data["action"]
                 answer = data.get("answer", "").strip()
@@ -332,12 +466,14 @@ class Handler(BaseHTTPRequestHandler):
             prompt = data["prompt"].strip()
             request_id = str(uuid.UUID(data["request_id"]))
             agent = data.get("agent", "qwen")
-            if not 0 < len(prompt) <= 1200 or agent not in STAFF:
+            session_id = data.get("session_id")
+            if (not 0 < len(prompt) <= 1200 or agent not in STAFF
+                    or (session_id is not None and type(session_id) is not int)):
                 raise ValueError()
         except (TypeError, AttributeError, KeyError, ValueError):
-            return self.reply(400, {"detail": "업무 길이(1~1,200자)와 접수 번호를 확인하세요."})
+            return self.reply(400, {"detail": "입력 형식을 확인하세요. 업무는 1~1,200자이고 접수 번호가 필요합니다."})
         try:
-            key = self.server.office.submit(prompt, request_id, agent)
+            key = office.submit(prompt, request_id, agent, session_id)
         except ValueError as error:
             return self.reply(409, {"detail": str(error)})
         if key is None:

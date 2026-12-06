@@ -13,8 +13,60 @@ let connected = false;
 let submitting = false;
 let pendingSubmission;
 
+const managerForm = document.getElementById('manager-form');
+const managerText = document.getElementById('manager-text');
+const managerSend = document.getElementById('manager-send');
+const managerLog = document.getElementById('manager-log');
+const sessionForm = document.getElementById('session-form');
+const sessionMake = document.getElementById('session-make');
+let pendingManager;
+let pendingSession;
+
 function updateSendButton() {
   sendButton.disabled = !connected || submitting;
+  managerSend.disabled = !connected || submitting;
+  sessionMake.disabled = !connected || submitting;
+}
+
+function logManager(kind, text) {
+  const line = document.createElement('p');
+  line.className = kind;
+  line.textContent = text;
+  managerLog.append(line);
+  while (managerLog.children.length > 40) managerLog.firstChild.remove();
+  managerLog.scrollTop = managerLog.scrollHeight;
+}
+
+// 세션 직원은 '직접 지시할 직원' 목록에도 나타난다. 값은 agent 또는 s<번호>.
+function renderSessions() {
+  const list = document.getElementById('session-list');
+  list.replaceChildren();
+  if (!liveSessions.length) addElement(list, 'li', '아직 세션 직원이 없습니다.').className = 'none';
+  for (const session of liveSessions) {
+    const item = addElement(list, 'li');
+    const who = addElement(item, 'strong', liveStaff[session.agent]?.name + ' · ' + session.specialty);
+    addElement(item, 'span', connected ? jobNames[session.state] : '연결 끊김');
+    const close = addElement(item, 'button', '닫기');
+    close.onclick = async () => {
+      close.disabled = true;
+      try {
+        await post('/sessions/close', {id: session.id});
+        notice.textContent = who.textContent + ' 직원을 닫았습니다.';
+      } catch (error) {
+        notice.textContent = error.message;
+        close.disabled = false;
+      }
+    };
+  }
+  const keep = assignee.value;
+  for (const option of [...assignee.options]) if (option.value.startsWith('s')) option.remove();
+  for (const session of liveSessions) {
+    const option = document.createElement('option');
+    option.value = 's' + session.id;
+    option.textContent = liveStaff[session.agent]?.name + ' · ' + session.specialty;
+    assignee.append(option);
+  }
+  assignee.value = [...assignee.options].some(option => option.value === keep) ? keep : 'qwen';
 }
 
 async function post(url, data) {
@@ -53,7 +105,8 @@ function handoffCard(job) {
   card.className = 'handoff-card';
   card.dataset.state = job.state;
   card.dataset.handoff = job.id;
-  addElement(card, 'h3', liveStaff[job.agent].name + ' #' + job.id + ' · ' + jobNames[job.state]);
+  addElement(card, 'h3', liveStaff[job.agent].name + (job.specialty ? ' · ' + job.specialty : '') +
+    ' #' + job.id + ' · ' + jobNames[job.state]);
   addElement(card, 'p', job.detail);
   addElement(card, 'pre', job.prompt);
   const copy = addElement(card, 'button', '지시 복사');
@@ -124,8 +177,11 @@ function connectLiveView() {
     latestJob = job;
     connected = true;
     liveStaff = job.staff;
+    liveSessions = job.sessions || [];
     updateSendButton();
     renderStaff();
+    renderSessions();
+    syncSessionAgents();
     renderHandoffs(job.handoffs);
     board.dataset.state = job.state;
     document.getElementById('job-state').textContent =
@@ -157,13 +213,17 @@ function connectLiveView() {
 document.getElementById('live-form').addEventListener('submit', async event => {
   event.preventDefault();
   const prompt = promptInput.value.trim();
-  const agent = assignee.value;
+  const target = assignee.value;
+  const session = target.startsWith('s') ? liveSessions.find(item => 's' + item.id === target) : null;
+  const agent = session ? session.agent : target;
+  const session_id = session ? session.id : null;
   if (!prompt || sendButton.disabled) return;
   submitting = true;
   updateSendButton();
   notice.textContent = '';
-  if (pendingSubmission?.prompt !== prompt || pendingSubmission.agent !== agent) {
-    pendingSubmission = {prompt, agent, request_id: crypto.randomUUID()};
+  if (pendingSubmission?.prompt !== prompt || pendingSubmission.agent !== agent ||
+      pendingSubmission.session_id !== session_id) {
+    pendingSubmission = {prompt, agent, session_id, request_id: crypto.randomUUID()};
   }
   try {
     const response = await post('/jobs', pendingSubmission);
@@ -172,6 +232,48 @@ document.getElementById('live-form').addEventListener('submit', async event => {
     if (promptInput.value.trim() === prompt) promptInput.value = '';
   } catch (error) {
     notice.textContent = '접수 확인 필요 · ' + error.message;
+  } finally {
+    submitting = false;
+    updateSendButton();
+  }
+});
+
+managerForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const text = managerText.value.trim();
+  if (!text || managerSend.disabled) return;
+  submitting = true;
+  updateSendButton();
+  if (pendingManager?.text !== text) pendingManager = {text, request_id: crypto.randomUUID()};
+  logManager('me', text);
+  try {
+    const response = await post('/manager', pendingManager);
+    pendingManager = undefined;
+    managerText.value = '';
+    logManager('mgr', response.reply);
+    say(response.reply);
+  } catch (error) {
+    logManager('mgr', '맡기지 못했어요 · ' + error.message);
+    say('맡기지 못했어요');
+  } finally {
+    submitting = false;
+    updateSendButton();
+  }
+});
+
+sessionForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const specialty = document.getElementById('session-specialty').value.trim();
+  const agent = document.getElementById('session-agent').value;
+  if (!specialty || sessionMake.disabled) return;
+  submitting = true;
+  updateSendButton();
+  try {
+    await post('/sessions', {agent, specialty});
+    document.getElementById('session-specialty').value = '';
+    notice.textContent = liveStaff[agent].name + ' · ' + specialty + ' 직원이 출근했습니다.';
+  } catch (error) {
+    notice.textContent = error.message;
   } finally {
     submitting = false;
     updateSendButton();
