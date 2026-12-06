@@ -1,0 +1,15 @@
+<section id="live-panel" aria-label="로컬 Qwen 작업실">
+  <div class="heading"><h1>Qwen 작업실</h1><span>로컬 · Qwen3.5 4B</span></div>
+  <p id="job-state" role="status">연결 확인 중</p>
+  <p id="queue-size">대기열 확인 중</p>
+  <form id="live-form"><label for="job-prompt">업무 지시</label>
+    <textarea id="job-prompt" rows="3" required maxlength="1200" placeholder="예: 블로그 초안에서 확인할 항목 3개를 정리해 줘."></textarea>
+    <button id="send-job" disabled>작업 보내기</button>
+    <a href="/history" target="_blank" rel="noopener">최근 20건 기록</a>
+  </form>
+  <p id="job-notice" role="status"></p>
+  <section id="result-panel" hidden aria-labelledby="result-title">
+    <h2 id="result-title"></h2>
+    <div id="job-answer"></div><small id="job-tokens"></small>
+  </section>
+</section>

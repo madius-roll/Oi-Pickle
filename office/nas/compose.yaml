@@ -1,0 +1,25 @@
+services:
+  office-relay:
+    image: python:3.13-slim
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    user: "${OFFICE_UID:?set OFFICE_UID}:${OFFICE_GID:?set OFFICE_GID}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 64
+    environment:
+      OFFICE_DATA: /data
+      OFFICE_PIXEL_FILE: /view/pixel.html
+      OFFICE_WORKER_KEY_FILE: /run/secrets/worker.txt
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./relay.py:/app/relay.py:ro
+      - ./view:/view:ro
+      - ./state:/data
+      - ./exports:/exports
+      - ./backups:/backups
+      - ./secrets/worker.txt:/run/secrets/worker.txt:ro
+    command: ["python", "/app/relay.py", "serve"]

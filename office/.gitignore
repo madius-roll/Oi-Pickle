@@ -1,0 +1,9 @@
+runtime/
+__pycache__/
+nas/.env
+nas/state/
+nas/exports/
+nas/backups/
+nas/secrets/
+nas/view/
+nas/nas-data/

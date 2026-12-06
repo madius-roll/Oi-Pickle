@@ -1,0 +1,19 @@
+[70] 장비 직접 측정, 2026-12-06 KST
+워크스페이스 PC, AMD Ryzen 5 5600 6-Core Processor
+SMBIOS 메모리 모듈 17179869184 byte @ 3200 × 2
+NVIDIA GeForce RTX 2070 SUPER, 8192 MiB, CUDA compute capability 7.5, driver 610.88
+Ollama 0.40.19. 모델 qwen3.5:4b ID d8b0f5e9760c, qwen35, 4.2B, Q4_K_M, supports completion/vision/tools/thinking.
+영문 고정 프롬프트와 명령은 5장 5.3의 4번. /api/generate 127.0.0.1, stream false, think false, num_ctx=4096, num_predict=128, temperature=0, seed=42.
+회차 | 출력 토큰 | 출력 토큰/초 | 입력 토큰 | 입력 평가 초 | 총 초 | 로드 초
+0 128 91.47 36 0.432 18.327 16.479
+1 128 94.67 36 0.044 1.425 0.008
+2 128 94.92 36 0.046 1.405 0.007
+3 128 95.03 36 0.047 1.403 0.006
+4 128 94.96 36 0.047 1.406 0.008
+5 128 94.39 36 0.047 1.413 0.008
+ollama ps: 3.1 GB, 100% GPU, 4096, llamacpp.
+호출 전 GPU 사용 1711 MiB, 자유 6279 MiB. 호출 후 사용 5402 MiB, 자유 2588 MiB. 기타 예약 공간 포함.
+E: 여유 270.6 GiB, C: 여유 42.7 GiB, 시점 의존적.
+NAS 큐 코드 PC 분리 프로세스 검사: 키 없이 claim HTTP 403, 반복 제출 같은 ID, 다른 내용에 동일 키 오류. 한국어 텍스트 한 건 실제 Qwen 호출, 입력 28·출력 85, 완료 1회. SQLite backup integrity_check ok, 복구본의 id/state/attempt 정상. NAS 기기·VPN·폰 현장 실행은 미확인. 이 측정은 클라우드 또는 유료 모델을 호출하지 않음.
+재검증: 별도 임시 DB에서 실제 모델에 한국 수도 한 문장 질문 → "한국의 수도는 서울입니다." 반환. 복원본 조회 성공. 임대 만료 후 다른 영수증으로 재배정, 이전 워커 결과 거부, 동일 완료 재보고 성공, 다른 결과 재보고 거부. 테스트 프로세스 종료 및 임시 저장소 정리.
+최종 통합 재검증: 별도 작업 디렉터리에서 PC용 준비·실행, Edge에서 실제 의뢰 송신, 완료와 새로고침 복원 확인(입력 23, 출력 8). NAS용 relay와 PC worker를 별도 프로세스로 실행하여 실제 Qwen 작업 1건 완료. 별도 통제된 임대로 Edge 모바일 390×844 /office 대기→작업 중→sitting과 작업 ID, GET 전용 요청, 브라우저 오류·외부 요청·입력 폼·수평 넘침 없음 확인. 뒤에 다른 작업 21개를 등록해도 기존 작업 중인 캐릭터가 보임. 무인증 claim 403, /status에서 원문·답·임대 인증값 미노출. 실제 NAS/VPN/휴대폰 실기기 미시험.
