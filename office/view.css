@@ -22,6 +22,10 @@ body>header,body>footer,body>#io-modal,#canvas-wrap>div {display:none}
 #session-list li span {color:#bdcbd9}
 #session-list li button {padding:2px 8px;font-size:12px;background:#4c6072;color:#edf3f8}
 #session-list .none {color:#bdcbd9;border:0}
+#session-list li.editor {display:block}
+#session-list li.editor textarea {min-height:120px}
+#session-list li.editor .row {display:flex;gap:.5rem;align-items:center}
+#session-list .tag {font-size:11px;color:#9cdec8;margin-left:4px}
 #live-panel input,#session-agent {font:inherit; width:100%; box-sizing:border-box; margin:5px 0 10px; background:#131e2c; color:inherit; border:1px solid #65768b; border-radius:6px; padding:8px}
 #live-panel textarea,#job-agent {font:inherit; width:100%; box-sizing:border-box; margin:5px 0 10px; background:#131e2c; color:inherit; border:1px solid #65768b; border-radius:6px; padding:8px}
 #live-panel button {font:inherit; border:0; padding:7px 12px; border-radius:5px; color:#11222b; background:#9cdec8; cursor:pointer}

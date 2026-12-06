@@ -162,16 +162,69 @@ function updateLiveAgent(dt) {
   for (const a of state.agents) moveLiveAgent(a, dt);
 }
 
-function moveManager(a) {
+// 뚱이가 직원 자리까지 걸어가 지시를 전해 주고 돌아오는 연출. 모델을 부르지 않는 화면 효과다.
+const MANAGER_HOME = {x: 11.5, y: 6.5};
+const managerErrands = [];
+let managerErrand = null;
+
+function dispatchManager(response) {
+  if (!privateView || !response || !response.agent) return;
+  const line = response.action === 'hired' ? '새 직원이에요! 잘 부탁해요' :
+    response.action === 'fired' ? '수고했어요, 퇴근!' : '지시 전달이요!';
+  if (managerErrands.length < 4) managerErrands.push({agent: response.agent, sessionId: response.session_id ?? null, line});
+}
+
+function errandTarget(errand) {
+  const worker = state.agents.find(item => !item.isManager && item.agentId === errand.agent &&
+    (item.sessionId ?? null) === errand.sessionId);
+  return worker ? {x: worker.x + .9, y: worker.y} : null;
+}
+
+function directionOf(dx, dy) {
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3);
+}
+
+function stepManager(a, goal, dt) {
+  const dx = goal.x - a.x;
+  const dy = goal.y - a.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 0.05) return true;
+  const step = Math.min(distance, dt * 2.4);
+  a.x += dx / distance * step;
+  a.y += dy / distance * step;
+  a.walkPhase += step * 2 * Math.PI;
+  a.dir = directionOf(dx, dy);
+  a.state = 'wander';
+  return false;
+}
+
+function moveManager(a, dt) {
+  a.task = '대기';
+  if (!managerErrand && managerErrands.length) {
+    const next = managerErrands.shift();
+    const goal = errandTarget(next);
+    managerErrand = goal ? {...next, goal, phase: 'go', wait: 0} : null;
+  }
+  if (managerErrand) {
+    const errand = managerErrand;
+    a.chatText = errand.phase === 'go' ? '갑니다!' : errand.phase === 'back' ? '돌아가요' : errand.line;
+    if (errand.phase === 'go' && stepManager(a, errand.goal, dt)) errand.phase = 'hand';
+    else if (errand.phase === 'hand') {
+      a.state = 'idle';
+      a.dir = 2;
+      errand.wait += dt;
+      if (errand.wait > 1.6) errand.phase = 'back';
+    } else if (errand.phase === 'back' && stepManager(a, MANAGER_HOME, dt)) managerErrand = null;
+    return;
+  }
   a.state = 'idle';
   a.dir = 1;
-  a.task = '대기';
   const line = performance.now() < managerSpeech.until ? managerSpeech.text : MANAGER_IDLE_LINE;
   a.chatText = line.length > 26 ? line.slice(0, 25) + '…' : line;
 }
 
 function moveLiveAgent(a, dt) {
-  if (a.isManager) return moveManager(a);
+  if (a.isManager) return moveManager(a, dt);
   const session = a.sessionId ? liveSessions.find(item => item.id === a.sessionId) : null;
   const status = privateView ? ((session || liveStaff[a.agentId])?.state || 'offline') : latestJob.state;
   const working = status === 'working';

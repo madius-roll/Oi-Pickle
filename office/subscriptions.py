@@ -27,6 +27,20 @@ def executable(agent):
     return str(path) if path and path.is_file() else None
 
 
+def session_directory(session_id):
+    """Find the folder a Claude Code conversation was started in (needed to continue it)."""
+    for path in (Path.home() / ".claude" / "projects").glob(f"*/{session_id}.jsonl"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                for _, line in zip(range(80), lines):
+                    folder = json.loads(line).get("cwd")
+                    if folder and Path(folder).is_dir():
+                        return folder
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
 def run_cli(binary, args, directory, env, prompt=None, timeout=12):
     try:
         return subprocess.run(
@@ -38,7 +52,7 @@ def run_cli(binary, args, directory, env, prompt=None, timeout=12):
         raise SubscriptionUnavailable("공식 CLI 연결 또는 실행 시간이 초과되었습니다.") from error
 
 
-def subscription_result(agent, instruction):
+def subscription_result(agent, instruction, resume=""):
     binary = executable(agent)
     if not binary:
         raise SubscriptionUnavailable("공식 CLI를 찾지 못했습니다.")
@@ -48,7 +62,13 @@ def subscription_result(agent, instruction):
         if not key.upper().startswith(("OPENAI_", "ANTHROPIC_", "CLAUDE_", "CODEX_"))
     }
     prompt = "사무실의 텍스트 작성 업무입니다. 도구를 호출하지 말고 한국어 텍스트로 답하세요.\n\n" + instruction
-    with TemporaryDirectory(prefix="oi-pickle-cli-") as directory:
+    # 이어서 쓸 Claude Code 대화 ID가 있으면 그 대화가 시작된 폴더에서 이어 실행한다(링크는 앱 인계 카드가 연다).
+    resumed = resume if agent == "claude" and resume and not resume.startswith("https://") else ""
+    folder = session_directory(resumed) if resumed else None
+    if resumed and not folder:
+        raise SubscriptionUnavailable("이어쓸 Claude 대화를 이 PC에서 찾지 못했습니다.")
+    with TemporaryDirectory(prefix="oi-pickle-cli-") as scratch:
+        directory = folder or scratch
         if agent == "gpt":
             status = run_cli(binary, ["login", "status"], directory, env)
             logged_in = "logged in using chatgpt" in (status.stdout + status.stderr).lower()
@@ -71,7 +91,8 @@ def subscription_result(agent, instruction):
                 logged_in = False
             args = [
                 "-p", "--safe-mode", "--strict-mcp-config", "--tools", "",
-                "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json",
+                "--permission-mode", "dontAsk", "--output-format", "json",
+                *(["--resume", resumed] if resumed else ["--no-session-persistence"]),
             ]
         if status.returncode or not logged_in:
             raise SubscriptionUnavailable("지원하는 개인 구독 로그인을 확인하지 못했습니다.")

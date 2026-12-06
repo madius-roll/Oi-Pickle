@@ -45,7 +45,12 @@ function renderSessions() {
   for (const session of liveSessions) {
     const item = addElement(list, 'li');
     const who = addElement(item, 'strong', liveStaff[session.agent]?.name + ' · ' + session.specialty);
+    const tags = [session.has_md ? '지시서' : '', session.resume === 'cli' ? '이어쓰기' : session.resume === 'link' ? '대화 링크' : '']
+      .filter(Boolean).join(' · ');
+    if (tags) addElement(who, 'span', tags).className = 'tag';
     addElement(item, 'span', connected ? jobNames[session.state] : '연결 끊김');
+    const edit = addElement(item, 'button', '지시서');
+    edit.onclick = () => toggleEditor(item, session);
     const close = addElement(item, 'button', '닫기');
     close.onclick = async () => {
       close.disabled = true;
@@ -118,8 +123,8 @@ function handoffCard(job) {
       notice.textContent = '지시 문장을 선택해 직접 복사해 주세요.';
     }
   };
-  const app = addElement(card, 'a', job.agent === 'pickle' ? '피클 앱 안내' : '공식 앱 열기');
-  app.href = apps[job.agent];
+  const app = addElement(card, 'a', job.link ? '기존 대화 열기' : job.agent === 'pickle' ? '피클 앱 안내' : '공식 앱 열기');
+  app.href = job.link || apps[job.agent];
   app.target = '_blank';
   app.rel = 'noopener noreferrer';
   let input;
@@ -252,6 +257,7 @@ managerForm.addEventListener('submit', async event => {
     managerText.value = '';
     logManager('mgr', response.reply);
     say(response.reply);
+    dispatchManager(response);
   } catch (error) {
     logManager('mgr', '맡기지 못했어요 · ' + error.message);
     say('맡기지 못했어요');
@@ -269,8 +275,9 @@ sessionForm.addEventListener('submit', async event => {
   submitting = true;
   updateSendButton();
   try {
-    await post('/sessions', {agent, specialty});
-    document.getElementById('session-specialty').value = '';
+    await post('/sessions', {agent, specialty,
+      instructions: document.getElementById('session-md').value, resume: document.getElementById('session-resume').value});
+    for (const id of ['session-specialty', 'session-md', 'session-resume', 'session-md-file']) document.getElementById(id).value = '';
     notice.textContent = liveStaff[agent].name + ' · ' + specialty + ' 직원이 출근했습니다.';
   } catch (error) {
     notice.textContent = error.message;
@@ -279,3 +286,58 @@ sessionForm.addEventListener('submit', async event => {
     updateSendButton();
   }
 });
+
+// MD 파일을 골라 지시서 칸에 채운다. 파일은 이 화면 안에서만 읽고 서버에는 저장 버튼을 눌러야 보낸다.
+async function loadMarkdown(file, target) {
+  if (!file) return;
+  if (file.size > 20000) {
+    notice.textContent = 'MD 파일은 4,000자 이내여야 합니다.';
+    return;
+  }
+  target.value = (await file.text()).slice(0, 4000);
+}
+document.getElementById('session-md-file').addEventListener('change', event =>
+  loadMarkdown(event.target.files[0], document.getElementById('session-md')));
+
+// 만든 직원의 지시서·이어쓸 대화를 고친다.
+async function toggleEditor(item, session) {
+  const open = item.nextElementSibling;
+  if (open?.classList.contains('editor')) {
+    open.remove();
+    return;
+  }
+  const row = document.createElement('li');
+  row.className = 'editor';
+  item.after(row);
+  let detail = {instructions: '', resume: ''};
+  try {
+    detail = await (await fetch('/session/' + session.id)).json();
+  } catch {
+    notice.textContent = '지시서를 불러오지 못했습니다.';
+  }
+  const md = addElement(row, 'textarea');
+  md.maxLength = 4000;
+  md.value = detail.instructions || '';
+  const file = addElement(row, 'input');
+  file.type = 'file';
+  file.accept = '.md,.txt,text/markdown,text/plain';
+  file.onchange = () => loadMarkdown(file.files[0], md);
+  const resume = addElement(row, 'input');
+  resume.maxLength = 300;
+  resume.placeholder = '이어서 쓸 대화 링크 또는 Claude Code 세션 ID';
+  resume.value = detail.resume || '';
+  const actions = addElement(row, 'div');
+  actions.className = 'row';
+  const save = addElement(actions, 'button', '저장');
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await post('/sessions/update', {id: session.id, instructions: md.value, resume: resume.value});
+      notice.textContent = '지시서를 저장했습니다. 다음 업무부터 적용됩니다.';
+      row.remove();
+    } catch (error) {
+      notice.textContent = error.message;
+      save.disabled = false;
+    }
+  };
+}

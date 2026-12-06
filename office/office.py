@@ -2,6 +2,7 @@
 import argparse
 import html
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -22,6 +23,11 @@ QUEUE_LIMIT = 20
 STAFF = {"qwen": "Qwen", "gpt": "GPT", "claude": "Claude", "gemini": "Gemini", "pickle": "피클"}
 HANDOFF = ("handoff_pending", "handoff_sent")
 SESSION_LIMIT = 10
+INSTRUCTION_LIMIT = 4000
+UUID_TEXT = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+LINK_HOSTS = ("https://claude.ai/", "https://chatgpt.com/", "https://gemini.google.com/")
+HIRE_WORDS = ("만들어", "뽑아", "채용", "추가해", "출근시", "고용", "생성해")
+FIRE_WORDS = ("퇴근시", "해고", "내보내", "닫아", "없애")
 # 관리자가 말에서 담당 AI를 고를 때 보는 낱말. 모델을 부르지 않는 규칙 판정이라 토큰이 들지 않는다.
 AGENT_WORDS = {
     "qwen": ("qwen", "큐웬", "퀜"), "gpt": ("gpt", "지피티", "챗지피티", "chatgpt"),
@@ -49,6 +55,17 @@ def manager_pack():
             raise ValueError("관리자 아바타 팩 형식이 다릅니다: " + pose)
     clean = {pose: pack[pose] for pose in MANAGER_POSES}
     return "    const MANAGER_PACK = " + json.dumps(clean, separators=(",", ":")) + ";\n"
+
+
+def clean_extras(data):
+    """Validate the optional per-employee instruction file (MD) and the conversation to continue."""
+    instructions = str(data.get("instructions", "")).replace("\r\n", "\n").strip()
+    resume = str(data.get("resume", "")).strip()
+    if len(instructions) > INSTRUCTION_LIMIT:
+        raise ValueError()
+    if resume and not UUID_TEXT.match(resume.lower()) and not resume.startswith(LINK_HOSTS):
+        raise ValueError()
+    return instructions, resume.lower() if UUID_TEXT.match(resume.lower()) else resume
 
 
 class LocalOnly(HTTPRedirectHandler):
@@ -125,7 +142,8 @@ class Office:
             );
             CREATE TABLE IF NOT EXISTS sessions(
                 id INTEGER PRIMARY KEY, agent TEXT NOT NULL, specialty TEXT NOT NULL,
-                created TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0
+                created TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
+                instructions TEXT NOT NULL DEFAULT '', resume TEXT NOT NULL DEFAULT ''
             );
         """)
         with self.db:
@@ -134,6 +152,10 @@ class Office:
                 self.db.execute("ALTER TABLE jobs ADD COLUMN agent TEXT NOT NULL DEFAULT 'qwen'")
             if "session_id" not in columns:
                 self.db.execute("ALTER TABLE jobs ADD COLUMN session_id INTEGER")
+            scols = {row["name"] for row in self.db.execute("PRAGMA table_info(sessions)")}
+            for name in ("instructions", "resume"):
+                if name not in scols:
+                    self.db.execute(f"ALTER TABLE sessions ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
             for row in self.db.execute("SELECT id FROM jobs WHERE state='working'").fetchall():
                 self.finish(row["id"], "error", "실행 중 서버가 종료되었습니다. 원하면 새로 접수하세요.")
 
@@ -149,7 +171,7 @@ class Office:
         self.revision += 1
         self.changed.notify_all()
 
-    def create_session(self, agent, specialty):
+    def create_session(self, agent, specialty, instructions="", resume=""):
         """Open a per-AI session employee. Returns its id, or None when the office is full."""
         with self.changed, self.db:
             same = self.db.execute("SELECT id FROM sessions WHERE agent=? AND specialty=? AND closed=0",
@@ -158,10 +180,24 @@ class Office:
                 return same["id"]
             if self.db.execute("SELECT COUNT(*) FROM sessions WHERE closed=0").fetchone()[0] >= SESSION_LIMIT:
                 return None
-            key = self.db.execute("INSERT INTO sessions(agent,specialty,created) VALUES(?,?,?)",
-                                  (agent, specialty, stamp())).lastrowid
+            key = self.db.execute("INSERT INTO sessions(agent,specialty,created,instructions,resume) VALUES(?,?,?,?,?)",
+                                  (agent, specialty, stamp(), instructions, resume)).lastrowid
             self.publish()
             return key
+
+    def session_detail(self, session_id):
+        with self.changed:
+            row = self.db.execute("SELECT id,agent,specialty,instructions,resume FROM sessions WHERE id=? AND closed=0",
+                                  (session_id,)).fetchone()
+        return dict(row) if row else None
+
+    def update_session(self, session_id, instructions, resume):
+        with self.changed, self.db:
+            done = self.db.execute("UPDATE sessions SET instructions=?, resume=? WHERE id=? AND closed=0",
+                                   (instructions, resume, session_id)).rowcount
+            if done:
+                self.publish()
+            return bool(done)
 
     def close_session(self, session_id):
         with self.changed, self.db:
@@ -186,6 +222,48 @@ class Office:
                 return agent, None, STAFF[agent]
         return "qwen", None, "Qwen"
 
+    def staffing(self, text):
+        """Hire or dismiss session employees from a sentence. Rule-based, no model call.
+
+        "블로그 담당 클로드 만들어 줘" -> Claude · 블로그.  "블로그 직원 퇴근시켜줘" -> closes it.
+        Returns a reply dict, or None when the sentence is an ordinary job.
+        """
+        lowered = text.lower()
+        if len(text) > 120 or "직원" not in text and "담당" not in text and "전문" not in text:
+            return None
+        hire = any(word in text for word in HIRE_WORDS)
+        fire = any(word in text for word in FIRE_WORDS)
+        if hire == fire:
+            return None
+        agent = next((a for a, words in AGENT_WORDS.items() if any(w in lowered for w in words)), None)
+        if fire:
+            with self.changed:
+                open_ = self.db.execute("SELECT id,agent,specialty FROM sessions WHERE closed=0").fetchall()
+            hits = [s for s in open_ if s["specialty"].lower() in lowered and (agent in (None, s["agent"]))]
+            if not hits:
+                return {"action": "none", "reply": "퇴근시킬 직원을 못 찾았어요. 전문분야 이름을 함께 말해 주세요."}
+            pick = max(hits, key=lambda s: len(s["specialty"]))
+            self.close_session(pick["id"])
+            return {"action": "fired", "agent": pick["agent"], "session_id": pick["id"],
+                    "reply": f"{STAFF[pick['agent']]} · {pick['specialty']} 직원을 퇴근시켰어요."}
+        cleaned = lowered
+        for words in AGENT_WORDS.values():
+            for word in words:
+                cleaned = cleaned.replace(word, " ")
+        cleaned = re.sub(r"(?:만들어|뽑아|채용|추가해|출근시|고용|생성해)\S*|줘|주세요|하나|한\s?명|새로|좀|직원을|직원이", " ", cleaned)
+        found = re.search(r"([0-9a-z가-힣·]{1,12})\s*(?:담당|전문|전담|분야)", cleaned)
+        if not found:
+            found = re.search(r"직원\s*[:：]?\s*([0-9a-z가-힣·]{1,12})", cleaned)
+        if not found:
+            return {"action": "none", "reply": "직원을 만들려면 전문분야를 함께 말해 주세요. 예: 블로그 담당 클로드 만들어 줘"}
+        specialty = found.group(1)
+        agent = agent or "qwen"
+        created = self.create_session(agent, specialty)
+        if created is None:
+            return {"action": "none", "reply": f"세션 직원은 최대 {SESSION_LIMIT}명이에요. 한 명을 퇴근시킨 뒤 만들어요."}
+        return {"action": "hired", "agent": agent, "session_id": created,
+                "reply": f"{STAFF[agent]} · {specialty} 직원이 출근했어요."}
+
     def manager(self, text, request_id):
         """Route a message typed to the central manager. The reply is a template, not a model call."""
         with self.changed:
@@ -197,6 +275,9 @@ class Office:
             agent, session_id, key = old["agent"], old["session_id"], old["id"]
             label = STAFF[agent] + (f" · {old['specialty']} 직원" if old["specialty"] else "")
         else:
+            handled = self.staffing(text)
+            if handled:
+                return handled
             agent, session_id, label = self.route_text(text)
             key = self.submit(text, request_id, agent, session_id)
             if key is None:
@@ -212,13 +293,17 @@ class Office:
                 (request_id,),
             ).fetchone()
             if old:
-                if old["prompt"] != prompt or old["agent"] != agent or old["session_id"] != session_id:
+                if (prompt not in old["prompt"] or old["agent"] != agent or old["session_id"] != session_id):
                     raise ValueError("같은 접수 번호로 다른 업무를 등록할 수 없습니다.")
                 return old["id"]
             if session_id is not None:
-                owner = self.db.execute("SELECT agent FROM sessions WHERE id=? AND closed=0", (session_id,)).fetchone()
+                owner = self.db.execute("SELECT agent,instructions FROM sessions WHERE id=? AND closed=0",
+                                        (session_id,)).fetchone()
                 if not owner or owner["agent"] != agent:
                     raise ValueError("닫혔거나 없는 세션 직원입니다. 목록을 새로 확인하세요.")
+                if owner["instructions"]:
+                    # 직원의 업무 지시서(MD)를 이번 업무 앞에 붙여서 보낸다.
+                    prompt = f"[업무 지시서]\n{owner['instructions']}\n\n[이번 업무]\n{prompt}"
             manual = self.route(agent) == "manual"
             states = HANDOFF if manual else ("queued", "working")
             count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state IN (?,?)", states).fetchone()[0]
@@ -284,15 +369,18 @@ class Office:
             staff[agent] = {"name": name, "route": self.route(agent),
                             "state": job["state"] if job else "idle", "id": job["id"] if job else None}
         handoffs = self.db.execute("""
-            SELECT jobs.id,jobs.agent,jobs.state,jobs.prompt,jobs.detail,sessions.specialty
+            SELECT jobs.id,jobs.agent,jobs.state,jobs.prompt,jobs.detail,sessions.specialty,
+                   CASE WHEN sessions.resume LIKE 'https://%' THEN sessions.resume ELSE '' END AS link
             FROM jobs LEFT JOIN sessions ON sessions.id=jobs.session_id
             WHERE jobs.state IN ('handoff_pending','handoff_sent') ORDER BY jobs.id
         """).fetchall()
         sessions = []
-        for row in self.db.execute("SELECT id,agent,specialty FROM sessions WHERE closed=0 ORDER BY id").fetchall():
+        for row in self.db.execute("SELECT id,agent,specialty,instructions,resume FROM sessions WHERE closed=0 ORDER BY id").fetchall():
             job = self.db.execute(f"SELECT id,state FROM jobs WHERE session_id=? ORDER BY {ORDER_SQL}, id DESC LIMIT 1",
                                   (row["id"],)).fetchone()
             sessions.append({"id": row["id"], "agent": row["agent"], "specialty": row["specialty"],
+                             "has_md": bool(row["instructions"]),
+                             "resume": "link" if row["resume"].startswith("https://") else ("cli" if row["resume"] else ""),
                              "state": job["state"] if job else "idle", "job": job["id"] if job else None})
         return {
             "id": current["id"] if current else None,
@@ -323,7 +411,9 @@ class Office:
         while True:
             with self.changed:
                 row = self.changed.wait_for(lambda: self.db.execute(
-                    "SELECT id,prompt,agent FROM jobs WHERE state='queued' ORDER BY id LIMIT 1").fetchone())
+                    "SELECT jobs.id,jobs.prompt,jobs.agent,"
+                    "(SELECT resume FROM sessions WHERE sessions.id=jobs.session_id) AS resume "
+                    "FROM jobs WHERE state='queued' ORDER BY jobs.id LIMIT 1").fetchone())
                 route = self.route(row["agent"])
                 with self.db:
                     state = "handoff_pending" if route == "manual" else "working"
@@ -335,7 +425,7 @@ class Office:
                 continue
             if route == "subscription":
                 try:
-                    values = ("done", "공식 CLI 응답 저장", subscription_result(row["agent"], row["prompt"]))
+                    values = ("done", "공식 CLI 응답 저장", subscription_result(row["agent"], row["prompt"], row["resume"]))
                 except SubscriptionUnavailable as error:
                     values = ("handoff_pending", str(error))
             else:
@@ -394,6 +484,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, self.server.frontend, "text/html; charset=utf-8")
         if self.path == "/health":
             return self.reply(200, {"app": "oi-pickle-office", "model": MODEL})
+        if self.path.startswith("/session/"):
+            tail = self.path.removeprefix("/session/")
+            detail = self.server.office.session_detail(int(tail)) if tail.isdigit() else None
+            return self.reply(200 if detail else 404, detail or {"detail": "없는 세션 직원입니다."})
         if self.path == "/history":
             return self.reply(200, self.server.office.history(), "text/html; charset=utf-8")
         if self.path != "/events":
@@ -418,13 +512,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not (self.allowed_host() and self.headers.get("Origin") == ORIGIN and self.headers.get("X-Office-Request") == "1"):
             return self.reply(403, {"detail": "사무실 화면에서 접수하세요."})
-        if self.path not in {"/jobs", "/handoff", "/sessions", "/sessions/close", "/manager"}:
+        if self.path not in {"/jobs", "/handoff", "/sessions", "/sessions/close", "/sessions/update", "/manager"}:
             return self.reply(404, {"detail": "경로 없음"})
         office = self.server.office
         session_id = None
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            maximum = 64000 if self.path == "/handoff" else 8192
+            maximum = 64000 if self.path == "/handoff" else 20000 if self.path.startswith("/sessions") else 8192
             if not 0 < size <= maximum or self.headers.get_content_type() != "application/json":
                 raise ValueError()
             data = json.loads(self.rfile.read(size))
@@ -433,10 +527,17 @@ class Handler(BaseHTTPRequestHandler):
                 specialty = " ".join("".join(c for c in data["specialty"] if c.isprintable()).split())
                 if agent not in STAFF or not 0 < len(specialty) <= 12:
                     raise ValueError()
-                created = office.create_session(agent, specialty)
+                instructions, resume = clean_extras(data)
+                created = office.create_session(agent, specialty, instructions, resume)
                 if created is None:
                     return self.reply(409, {"detail": f"세션 직원은 최대 {SESSION_LIMIT}명입니다. 한 명을 닫은 뒤 만드세요."})
                 return self.reply(201, {"id": created})
+            if self.path == "/sessions/update":
+                target = data["id"]
+                instructions, resume = clean_extras(data)
+                if type(target) is not int or not office.update_session(target, instructions, resume):
+                    return self.reply(404, {"detail": "이미 닫혔거나 없는 세션 직원입니다."})
+                return self.reply(200, {"id": target})
             if self.path == "/sessions/close":
                 target = data["id"]
                 if type(target) is not int or not office.close_session(target):

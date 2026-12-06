@@ -23,6 +23,11 @@
       </select>
       <label for="session-specialty">전문분야 (팻말에 표시)</label>
       <input id="session-specialty" required maxlength="12" placeholder="예: 블로그, 쇼츠, 소방계획서">
+      <label for="session-md">업무 지시서 (MD, 선택) — 이 직원에게 보내는 모든 업무 앞에 붙습니다</label>
+      <textarea id="session-md" rows="4" maxlength="4000" placeholder="# 역할&#10;- 말투, 규칙, 결과물 형식을 적어 두세요"></textarea>
+      <input id="session-md-file" type="file" accept=".md,.txt,text/markdown,text/plain" aria-label="MD 파일 불러오기">
+      <label for="session-resume">이어서 쓸 대화 (선택) — 대화 링크 또는 Claude Code 세션 ID</label>
+      <input id="session-resume" maxlength="300" placeholder="https://claude.ai/chat/… 또는 9f7965ff-… ">
       <button id="session-make" disabled>직원 만들기</button>
     </form>
   </section>
