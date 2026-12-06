@@ -27,6 +27,12 @@ INSTRUCTION_LIMIT = 4000
 UUID_TEXT = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 LINK_HOSTS = ("https://claude.ai/", "https://chatgpt.com/", "https://gemini.google.com/")
 PICKLE_TAG = "[to.Oi-Pickle]"  # 피클은 이 말머리가 제목에 있는 메일을 보고 일을 이행한다
+PICKLE_REPO = "https://github.com/madius-roll/Oi-Pickle"
+PICKLE_RULE = (
+    "\n\n[결과 전달 규칙]\n"
+    f"- 결과물과 피드백은 반드시 GitHub 저장소 {PICKLE_REPO} 에 업로드(커밋)해서 전달해 주세요.\n"
+    "- 이 저장소로 결과를 돌려줄 수 없는 일이면 수행하지 말고, 할 수 없다고만 답해 주세요."
+)
 EMAIL_TEXT = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
 HIRE_WORDS = ("만들어", "뽑아", "채용", "추가해", "출근시", "고용", "생성해")
 FIRE_WORDS = ("퇴근시", "해고", "내보내", "닫아", "없애")
@@ -316,6 +322,9 @@ class Office:
                 if owner["instructions"]:
                     # 직원의 업무 지시서(MD)를 이번 업무 앞에 붙여서 보낸다.
                     prompt = f"[업무 지시서]\n{owner['instructions']}\n\n[이번 업무]\n{prompt}"
+            if agent == "pickle":
+                # 피클은 GitHub 저장소로 결과·피드백을 돌려줄 수 있는 일만 한다.
+                prompt += PICKLE_RULE
             manual = self.route(agent) == "manual"
             states = HANDOFF if manual else ("queued", "working")
             count = self.db.execute("SELECT COUNT(*) FROM jobs WHERE state IN (?,?)", states).fetchone()[0]
@@ -413,7 +422,7 @@ class Office:
         item["link"] = resume if resume.startswith("https://") else ""
         item["resume_cmd"] = ""
         if item["agent"] == "pickle":
-            task = item["prompt"].split("[이번 업무]\n", 1)[-1]
+            task = item["prompt"].split(PICKLE_RULE)[0].split("[이번 업무]\n", 1)[-1]
             title = " ".join(task.split())[:50]
             item["mail_to"] = pickle_mail()
             item["mail_subject"] = f"{PICKLE_TAG} {title}"
